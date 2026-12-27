@@ -13,7 +13,7 @@
     "test:ws": "node tests/ws-load.test.js"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=20.19.0"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",
