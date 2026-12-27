@@ -126,5 +126,5 @@ BASE_A=http://127.0.0.1:3000 BASE_B=http://127.0.0.1:3001 npm run test:multi
 
 ## AI Usage Log
 
-- **Tools used:** Antigravity (AI coding assistant) for scaffolding, auditing, hardening, test authoring, and documentation drafting.
-- **Runtime AI usage:** Groq API (`qwen/qwen3.8-27b`) powers non-blocking ball commentary, second-stage chat moderation, intent-only classification for "Ask the match", and 3-highlight innings summaries. Bounded concurrency, retry backoff on `429`/`5xx`, prompt-injection delimiters, and deterministic fallbacks ensure reliability.
+- **Development assistance:** Built with AI-assisted development (an AI coding assistant) used for scaffolding, code auditing, hardening, test authoring, and documentation drafting. All code, tests, and architecture decisions were reviewed and verified.
+- **Runtime AI usage:** Groq API (`qwen/qwen3.8-27b` with automatic fallback to `openai/gpt-oss-20b`) powers non-blocking ball commentary, second-stage chat moderation, intent-only classification for "Ask the match", and 3-highlight innings summaries. Quota-aware scheduling (per-model `429` cooldown, 30s commentary spacing, reserved interactive budget), bounded concurrency, prompt-injection delimiters, and deterministic fallbacks ensure reliability.
