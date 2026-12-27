@@ -119,6 +119,7 @@ async function callGroq(
     maxRetries = 1,
     apiKey = config.groqApiKey,
     model = config.groqModel,
+    fallbackModel = config.groqFallbackModel,
     fetchImpl = fetch,
   } = {}
 ) {
@@ -130,13 +131,15 @@ async function callGroq(
 
   return withConcurrencyLimit(async () => {
     let attempt = 0;
+    let activeModel = model;
+    let usedFallbackModel = false;
     while (true) {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), timeoutMs);
 
       try {
         const body = {
-          model,
+          model: activeModel,
           messages,
           temperature,
           max_tokens: maxTokens,
@@ -157,8 +160,22 @@ async function callGroq(
 
         if (!res.ok) {
           const errText = await res.text().catch(() => '');
-          const err = new Error(`Groq HTTP ${res.status}: ${errText.slice(0, 100).replace(/gsk_[A-Za-z0-9]+/g, '[redacted]')}`);
+          const err = new Error(`Groq HTTP ${res.status} (${activeModel}): ${errText.slice(0, 100).replace(/gsk_[A-Za-z0-9]+/g, '[redacted]')}`);
           err.status = res.status;
+
+          // Switch to fallback model immediately when primary hits HTTP 429 (e.g. daily RPD exhausted)
+          if (
+            res.status === 429 &&
+            !usedFallbackModel &&
+            fallbackModel &&
+            fallbackModel !== activeModel
+          ) {
+            usedFallbackModel = true;
+            activeModel = fallbackModel;
+            aiMetrics.retryCount += 1;
+            clearTimeout(timer);
+            continue;
+          }
 
           if (attempt < maxRetries && isRetryableStatus(res.status)) {
             attempt += 1;
@@ -255,7 +272,7 @@ async function generateBallCommentary(ball, { activeListeners = 0, callOptions =
           content: `Delivery facts: ${JSON.stringify(facts)}`,
         },
       ],
-      { task: 'commentary', temperature: 0.4, maxTokens: 70, timeoutMs: 3500, maxRetries: 1, ...callOptions }
+      { task: 'commentary', temperature: 0.4, maxTokens: 220, timeoutMs: 5000, maxRetries: 1, ...callOptions }
     );
     const cleaned = text.replace(/^["']|["']$/g, '').replace(/\s+/g, ' ').trim();
     if (!cleaned || cleaned.length > 220) {
@@ -296,7 +313,7 @@ async function moderateChatMessage(text, { callOptions = {} } = {}) {
           content: `<user_input>${safeText}</user_input>`,
         },
       ],
-      { task: 'moderation', temperature: 0, maxTokens: 70, jsonMode: true, timeoutMs: 3000, maxRetries: 1, ...callOptions }
+      { task: 'moderation', temperature: 0, maxTokens: 300, jsonMode: true, timeoutMs: 5000, maxRetries: 1, ...callOptions }
     );
     const parsed = safeParseJsonObject(raw);
     if (parsed.blocked === true) {
@@ -412,7 +429,7 @@ async function classifyAskIntent(question, knownPlayers = [], { callOptions = {}
           content: `Players in match: ${knownPlayers.join(', ')}\n<user_input>${safeQuestion}</user_input>`,
         },
       ],
-      { task: 'ask_intent', temperature: 0, maxTokens: 80, jsonMode: true, timeoutMs: 3500, maxRetries: 1, ...callOptions }
+      { task: 'ask_intent', temperature: 0, maxTokens: 300, jsonMode: true, timeoutMs: 5000, maxRetries: 1, ...callOptions }
     );
     const parsed = safeParseJsonObject(raw);
     const intent = ALLOWED_INTENTS.includes(parsed.intent) ? parsed.intent : 'unsupported';
@@ -445,7 +462,7 @@ async function generateInningsSummary(inningsStats, inningsNumber, { callOptions
   const fallbackHighlights = [
     `${inningsStats.battingTeam || 'Batting team'} posted ${inningsStats.runs}/${inningsStats.wickets} in ${inningsStats.overs} overs (CRR ${inningsStats.runRate}).`,
     topBatter
-      ? `Top scorer: ${topBatter.name} made ${topBatter.runs} off ${topBatter.balls} balls (${topBatter.fours} fours, ${topBatter.sixes} sixes).`
+      ? `Top scorer: ${topBatter.name} made ${topBatter.runs} off ${topBatter.balls} balls (${topBatter.fours} ${topBatter.fours === 1 ? 'four' : 'fours'}, ${topBatter.sixes} ${topBatter.sixes === 1 ? 'six' : 'sixes'}).`
       : `Boundary count: ${inningsStats.fours} fours and ${inningsStats.sixes} sixes.`,
     topBowler
       ? `Pick of the bowlers: ${topBowler.name} finished with ${topBowler.wickets}/${topBowler.runs} in ${topBowler.overs} overs.`
@@ -492,7 +509,7 @@ async function generateInningsSummary(inningsStats, inningsNumber, { callOptions
           content: JSON.stringify(verifiedFacts),
         },
       ],
-      { task: 'innings_summary', temperature: 0.2, maxTokens: 200, jsonMode: true, timeoutMs: 4500, maxRetries: 1, ...callOptions }
+      { task: 'innings_summary', temperature: 0.2, maxTokens: 900, jsonMode: false, timeoutMs: 8000, maxRetries: 1, ...callOptions }
     );
     const parsed = safeParseJsonObject(raw);
     if (

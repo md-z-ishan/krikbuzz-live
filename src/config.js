@@ -14,6 +14,7 @@ const config = {
   adminPassword: process.env.ADMIN_PASSWORD || '',
   groqApiKey: process.env.GROQ_API_KEY || '',
   groqModel: process.env.GROQ_MODEL || 'qwen/qwen3.8-27b',
+  groqFallbackModel: process.env.GROQ_FALLBACK_MODEL || 'openai/gpt-oss-20b',
   ballIntervalMs: Math.max(1000, Number(process.env.BALL_INTERVAL_MS) || 2500),
   vapidPublicKey: process.env.VAPID_PUBLIC_KEY || '',
   vapidPrivateKey: process.env.VAPID_PRIVATE_KEY || '',

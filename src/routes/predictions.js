@@ -40,7 +40,7 @@ async function scoreCompletedOver(matchId, matchNumber, innings, over, wsHub) {
           scored: true,
         },
       },
-      { new: true }
+      { returnDocument: 'after' }
     );
     if (updated) {
       newlyScored += 1;

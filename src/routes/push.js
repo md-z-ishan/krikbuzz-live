@@ -22,8 +22,9 @@ function isWebPushEnabled() {
  * Atomically updates lastNotifiedSeq so concurrent calls never duplicate alerts.
  * Automatically deletes expired/revoked endpoints (HTTP 404 / 410).
  */
-async function sendWicketPushNotifications(ball) {
-  if (!vapidConfigured || !ball || !ball.wicket) return { sent: 0, removed: 0 };
+async function sendWicketPushNotifications(ball, { sendFn = null } = {}) {
+  const activeSender = sendFn || ((sub, payload, opts) => webpush.sendNotification(sub, payload, opts));
+  if ((!vapidConfigured && !sendFn) || !ball || !ball.wicket) return { sent: 0, removed: 0 };
 
   const subs = await PushSubscription.find({
     matchId: ball.matchId,
@@ -48,12 +49,13 @@ async function sendWicketPushNotifications(ball) {
       // Atomic duplicate guard per subscription + seq
       const claimed = await PushSubscription.findOneAndUpdate(
         { _id: sub._id, lastNotifiedSeq: { $lt: ball.seq } },
-        { $set: { lastNotifiedSeq: ball.seq } }
+        { $set: { lastNotifiedSeq: ball.seq } },
+        { returnDocument: 'after' }
       );
       if (!claimed) return;
 
       try {
-        await webpush.sendNotification(
+        await activeSender(
           { endpoint: sub.endpoint, keys: sub.keys },
           payload,
           { TTL: 60 }
@@ -111,7 +113,7 @@ function createPushRouter() {
             keys: { p256dh: String(sub.keys.p256dh), auth: String(sub.keys.auth) },
           },
         },
-        { upsert: true, new: true }
+        { upsert: true, returnDocument: 'after' }
       );
 
       return res.status(201).json({ ok: true });

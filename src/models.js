@@ -153,7 +153,7 @@ async function nextSeq(matchId) {
   const doc = await Counter.findByIdAndUpdate(
     `ball_seq:${matchId}`,
     { $inc: { seq: 1 } },
-    { new: true, upsert: true }
+    { returnDocument: 'after', upsert: true }
   );
   return doc.seq;
 }

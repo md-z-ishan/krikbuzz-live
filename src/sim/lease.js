@@ -28,7 +28,7 @@ function createLeaseManager({ leaseKey, ownerId, ttlMs = 8000 }) {
         {
           $set: { ownerId, expiresAt, updatedAt: now },
         },
-        { new: true, upsert: true }
+        { returnDocument: 'after', upsert: true }
       ).lean();
 
       const acquired = Boolean(doc && doc.ownerId === ownerId);
