@@ -70,12 +70,15 @@
       >
         <div class="hero-top">
           <div>
-            <p id="match-venue" class="eyebrow">T20 • Wankhede Stadium, Mumbai</p>
+            <p id="match-venue" class="eyebrow">SIMULATED LIVE T20 • Wankhede Stadium, Mumbai</p>
             <h1 id="match-title" class="match-title">Loading live match…</h1>
           </div>
-          <div class="live-chip">
-            <span class="pulse-dot" aria-hidden="true"></span>
-            <span id="innings-badge">INN 1</span>
+          <div class="hero-chips">
+            <span id="free-hit-badge" class="free-hit-chip hidden" aria-live="polite">FREE HIT</span>
+            <div class="live-chip">
+              <span class="pulse-dot" aria-hidden="true"></span>
+              <span id="innings-badge">INN 1</span>
+            </div>
           </div>
         </div>
 
@@ -151,9 +154,12 @@
       </section>
 
       <!-- Sticky Tab Navigation -->
-      <nav class="tab-bar" role="tablist" aria-label="Match sections">
+      <nav class="tab-bar tab-bar-6" role="tablist" aria-label="Match sections">
         <button id="tab-commentary" class="tab-btn active" role="tab" aria-selected="true" aria-controls="panel-commentary" data-tab="commentary">
-          Commentary
+          Feed
+        </button>
+        <button id="tab-scorecard" class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-scorecard" data-tab="scorecard">
+          Score
         </button>
         <button id="tab-predict" class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-predict" data-tab="predict">
           Predict
@@ -168,6 +174,17 @@
           Ask AI
         </button>
       </nav>
+
+      <!-- Panel: Full Scorecard -->
+      <section id="panel-scorecard" class="panel hidden" role="tabpanel" aria-labelledby="tab-scorecard">
+        <div class="panel-head">
+          <h2>Full Scorecard</h2>
+          <span class="ai-badge subtle">Simulated T20 • 20 Overs</span>
+        </div>
+        <div id="full-scorecard-content" class="full-scorecard">
+          <div class="state-box">Loading full scorecard…</div>
+        </div>
+      </section>
 
       <!-- Panel: Commentary -->
       <section id="panel-commentary" class="panel" role="tabpanel" aria-labelledby="tab-commentary">

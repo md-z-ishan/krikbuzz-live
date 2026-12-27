@@ -124,8 +124,10 @@
     if (!m || !sc) return;
 
     $('match-title').textContent = m.title;
-    $('match-venue').textContent = `${m.format || 'T20'} • ${m.venue || 'Live Stadium'}`;
+    $('match-venue').textContent = `SIMULATED LIVE ${m.format || 'T20'} • ${m.venue || 'Live Stadium'}`;
     $('innings-badge').textContent = `INN ${sc.innings}`;
+    const freeHitEl = $('free-hit-badge');
+    if (freeHitEl) freeHitEl.classList.toggle('hidden', !sc.freeHitActive);
 
     const isTeamA = sc.battingTeam === m.teamA;
     $('batting-team-short').textContent = isTeamA ? m.teamAShort : sc.battingTeam ? m.teamBShort : m.teamAShort;
@@ -195,6 +197,76 @@
     $('predict-lock-hint').textContent = `Locks before ball 1 of over ${openOver + 1}`;
 
     renderSummary(m.inningsSummary);
+    renderFullScorecard();
+  }
+
+  function renderFullScorecard() {
+    const container = $('full-scorecard-content');
+    const sc = state.scorecard;
+    if (!container || !sc || !sc.inningsStats) return;
+
+    const blocks = [1, 2]
+      .map((innNum) => {
+        const inn = sc.inningsStats[innNum];
+        if (!inn || inn.totalBallsRecorded === 0) return '';
+
+        const batterRows = inn.batters
+          .map(
+            (b) => `
+            <tr>
+              <td><strong>${escapeHtml(b.name)}</strong>${b.out ? '' : '*'}<div class="small muted">${b.out ? escapeHtml(b.dismissal || 'out') : 'not out'}</div></td>
+              <td class="num"><strong>${b.runs}</strong></td>
+              <td class="num">${b.balls}</td>
+              <td class="num">${b.fours}</td>
+              <td class="num">${b.sixes}</td>
+              <td class="num">${b.strikeRate}</td>
+            </tr>`
+          )
+          .join('');
+
+        const bowlerRows = inn.bowlers
+          .map(
+            (bw) => `
+            <tr>
+              <td><strong>${escapeHtml(bw.name)}</strong></td>
+              <td class="num">${bw.overs}</td>
+              <td class="num">${bw.runs}</td>
+              <td class="num"><strong>${bw.wickets}</strong></td>
+              <td class="num">${bw.economy}</td>
+            </tr>`
+          )
+          .join('');
+
+        return `
+          <div class="innings-block">
+            <div class="innings-title-row">
+              <strong>Innings ${innNum} • ${escapeHtml(inn.battingTeam || 'Team')}</strong>
+              <strong>${inn.runs}/${inn.wickets} (${inn.overs} ov)</strong>
+            </div>
+            <div class="table-wrap">
+              <table class="sc-table" aria-label="Innings ${innNum} batting">
+                <thead>
+                  <tr><th>Batter</th><th class="num">R</th><th class="num">B</th><th class="num">4s</th><th class="num">6s</th><th class="num">SR</th></tr>
+                </thead>
+                <tbody>${batterRows}</tbody>
+              </table>
+            </div>
+            <p class="sc-extras">Extras: <strong>${inn.extras}</strong> (wd ${inn.wides}, nb ${inn.noballs}) • CRR ${inn.runRate}</p>
+            <div class="table-wrap">
+              <table class="sc-table" aria-label="Innings ${innNum} bowling">
+                <thead>
+                  <tr><th>Bowler</th><th class="num">O</th><th class="num">R</th><th class="num">W</th><th class="num">Eco</th></tr>
+                </thead>
+                <tbody>${bowlerRows}</tbody>
+              </table>
+            </div>
+          </div>`;
+      })
+      .filter(Boolean);
+
+    container.innerHTML = blocks.length
+      ? blocks.join('')
+      : '<div class="state-box">No deliveries recorded yet for this match.</div>';
   }
 
   function renderSummary(summaryObj) {
@@ -778,8 +850,14 @@
           submitAsk(transcript);
         }
       };
-      recognition.onerror = () => {
-        voiceStatus.textContent = 'Could not hear clearly. Please try again.';
+      recognition.onerror = (ev) => {
+        if (ev?.error === 'not-allowed' || ev?.error === 'service-not-allowed') {
+          voiceStatus.textContent = 'Microphone permission denied. Allow mic access in browser settings or type your question.';
+        } else if (ev?.error === 'no-speech') {
+          voiceStatus.textContent = 'No speech detected. Tap the mic and try again.';
+        } else {
+          voiceStatus.textContent = 'Could not hear clearly. Please try again or type your question.';
+        }
       };
       recognition.onend = () => {
         voiceBtn.classList.remove('recording');
@@ -789,14 +867,63 @@
     });
   }
 
-  // Wicket Notifications (Bonus)
+  // Wicket Notifications (supports genuine VAPID Web Push + in-page fallback)
   let wicketAlertsEnabled = localStorage.getItem('krikbuzz_notify') === '1';
+  let swRegistration = null;
   const notifyBtn = $('notify-btn');
+
+  function urlBase64ToUint8Array(base64String) {
+    const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
+    const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+    const raw = window.atob(base64);
+    return Uint8Array.from([...raw].map((ch) => ch.charCodeAt(0)));
+  }
+
   function syncNotifyBtn() {
     if (!notifyBtn) return;
     notifyBtn.textContent = wicketAlertsEnabled ? '🔔 On' : '🔕';
     notifyBtn.setAttribute('aria-pressed', String(wicketAlertsEnabled));
   }
+
+  async function tryEnableWebPush() {
+    if (!swRegistration || !swRegistration.pushManager) return false;
+    try {
+      const keyRes = await fetch('/api/push/vapid-public-key');
+      if (!keyRes.ok) return false;
+      const { enabled, publicKey } = await keyRes.json();
+      if (!enabled || !publicKey) return false;
+
+      const sub = await swRegistration.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(publicKey),
+      });
+      await fetch('/api/push/subscribe', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ matchId: MATCH_ID, subscription: sub }),
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async function tryDisableWebPush() {
+    if (!swRegistration || !swRegistration.pushManager) return;
+    try {
+      const existing = await swRegistration.pushManager.getSubscription();
+      if (!existing) return;
+      await fetch('/api/push/unsubscribe', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ endpoint: existing.endpoint }),
+      });
+      await existing.unsubscribe();
+    } catch {
+      // non-fatal
+    }
+  }
+
   if (notifyBtn) {
     syncNotifyBtn();
     notifyBtn.addEventListener('click', async () => {
@@ -807,6 +934,7 @@
       if (wicketAlertsEnabled) {
         wicketAlertsEnabled = false;
         localStorage.setItem('krikbuzz_notify', '0');
+        await tryDisableWebPush();
         syncNotifyBtn();
         return;
       }
@@ -816,15 +944,31 @@
       if (perm === 'granted') {
         wicketAlertsEnabled = true;
         localStorage.setItem('krikbuzz_notify', '1');
+        await tryEnableWebPush();
       }
       syncNotifyBtn();
     });
   }
 
+  // Offline / Online recovery listeners
+  window.addEventListener('offline', () => {
+    updateConnectionStatus('error', 'You are offline — showing cached scorecard and balls.');
+  });
+  window.addEventListener('online', () => {
+    updateConnectionStatus('reconnecting', `Back online — replaying missed balls from seq ${state.lastSeq}…`);
+    fetchScorecard();
+    if (!state.ws || state.ws.readyState !== 1) connectWs();
+  });
+
   // Offline PWA Service Worker (Bonus)
   if ('serviceWorker' in navigator) {
     window.addEventListener('load', () => {
-      navigator.serviceWorker.register('/sw.js').catch(() => {});
+      navigator.serviceWorker
+        .register('/sw.js')
+        .then((reg) => {
+          swRegistration = reg;
+        })
+        .catch(() => {});
     });
   }
 

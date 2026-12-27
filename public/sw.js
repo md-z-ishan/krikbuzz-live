@@ -1,5 +1,5 @@
-const STATIC_CACHE = 'krikbuzz-static-v1';
-const DATA_CACHE = 'krikbuzz-data-v1';
+const STATIC_CACHE = 'krikbuzz-static-v2';
+const DATA_CACHE = 'krikbuzz-data-v2';
 const STATIC_ASSETS = ['/', '/index.html', '/styles.css', '/app.js', '/manifest.json', '/icon.svg'];
 
 self.addEventListener('install', (event) => {
@@ -27,8 +27,18 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
 
-  // Network-first with offline cache fallback for scorecard & balls
-  if (url.pathname.includes('/scorecard') || url.pathname.includes('/balls')) {
+  // Never cache authenticated requests, auth endpoints, push endpoints, or private data
+  if (req.headers.get('Authorization')) return;
+  if (
+    url.pathname.startsWith('/api/auth/') ||
+    url.pathname.startsWith('/api/push/') ||
+    url.pathname.includes('/predictions')
+  ) {
+    return;
+  }
+
+  // Network-first with offline cache fallback for public scorecard & balls only
+  if (url.pathname.endsWith('/scorecard') || url.pathname.endsWith('/balls')) {
     event.respondWith(
       fetch(req)
         .then((res) => {
@@ -61,5 +71,40 @@ self.addEventListener('fetch', (event) => {
           return res;
         })
     )
+  );
+});
+
+// Genuine background Web Push handler for wicket notifications (requires VAPID env vars)
+self.addEventListener('push', (event) => {
+  let data = { title: 'WICKET! — Krikbuzz Live', body: 'A wicket just fell in the match.', url: '/' };
+  try {
+    if (event.data) data = { ...data, ...event.data.json() };
+  } catch (_err) {
+    // use default payload
+  }
+
+  event.waitUntil(
+    self.registration.showNotification(data.title, {
+      body: data.body,
+      icon: '/icon.svg',
+      badge: '/icon.svg',
+      tag: data.seq ? `wicket-${data.seq}` : 'wicket-alert',
+      renotify: false,
+      data: { url: data.url || '/' },
+    })
+  );
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const targetUrl = event.notification?.data?.url || '/';
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
+      for (const client of clients) {
+        if ('focus' in client) return client.focus();
+      }
+      if (self.clients.openWindow) return self.clients.openWindow(targetUrl);
+      return null;
+    })
   );
 });
