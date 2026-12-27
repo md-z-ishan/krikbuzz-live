@@ -6,7 +6,7 @@
   "scripts": {
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
-    "test": "node --test tests/scorecard.test.js tests/ai.test.js",
+    "test": "node --test tests/scorecard.test.js tests/ai.test.js tests/redis-fallback.test.js",
     "test:contract": "node --test tests/contract.test.js",
     "test:security": "node --test tests/security.test.js",
     "test:multi": "node --test tests/multi-instance.test.js",
