@@ -8,10 +8,13 @@
 
 ## Upstash Redis Verification & Free-Tier Command Budget (`500,000/mo`)
 
-- **Connection Test (`rediss://default:<token>@divine-fish-240561.upstash.io:6379`):**
-  - TLS handshake succeeded (`tls: true`).
-  - **BLOCKER (External `.env.local`):** Upstash returned **`WRONGPASS invalid username-password pair`**. Format inspection (without printing secret) showed `PASS_LEN: 15`, indicating the token pasted into `.env.local` is truncated/invalid (full Upstash tokens are ~32–42+ chars).
-  - **Graceful Fallback Verified:** `src/lib/redis.js` detected `WRONGPASS`, stopped reconnect retries immediately (no retry storm), exited startup check in **`261ms`**, and reported honest status `mode: "redis-auth-fallback"`.
+- **Live Upstash TLS Verification (`krikbuzz-live-redis`, Singapore, `rediss://`, `tls: true`):**
+  - Initial test caught a truncated 15-char token (`WRONGPASS`) and proved graceful fallback (`261ms`, `mode: "redis-auth-fallback"`, zero retry storm).
+  - After updating `.env.local` with the full token (`passLen=62`):
+    - **TLS Pub/Sub probe:** `PEERS_A: 1`, `PEERS_B: 1`, `PUB_SENT: true`, `RECEIVED_ON_B: 1`, `latency=101ms`, `publishFailures: 0`.
+    - **Atomic Lua rate limit across A/B:** `{ rl1: true, rl2: true, rl3: false, source: 'redis' }`.
+    - **2-Instance `npm run test:multi` over live Upstash TLS:** **`PASS` (`1.95s`)** — single simulator owner (`upstash-a`: `owner=true`, `upstash-b`: `owner=false`), synchronized balls/chat/leaderboard, concurrent duplicate predictions `1×201 / 4×409`, distributed `429`.
+    - **50-Client Cross-Instance WS (`upstash-b` receiving via Upstash Singapore TLS):** **`50/50`, `missing=0`, `duplicates=0`, `spread=4ms`, e2e latency `min=311ms p50=314ms p95=315ms max=315ms`**, reconnect replay `[55, 56, 57]` strictly ordered, invalid `matchId`/negative `since` closed `1008`.
 - **Command Consumption Calculation (Before vs After Peer-Discovery Optimization):**
   - **Before optimization (naive publish every event):** `1` ball / `2.5s` × (`ball` + `commentary`) = `~48 cmds/min` = **`~2,073,600 cmds/month`** → would exhaust Upstash's `500,000/mo` free tier in **~7 days**.
   - **After optimization (`peer_hello` / `peer_ack` / `peer_bye`):** High-frequency events skip `PUBLISH` when `peerCount === 0`. Only `1` `peer_hello` runs on startup + `1` refresh every `5 min` = **`~288 cmds/day` (`~8,640 cmds/month`, ~1.7% of free tier)**.
@@ -67,6 +70,6 @@
 
 ## Remaining External Actions (Manual Only)
 
-1. **Fix `REDIS_URL` in `.env.local`:** Replace the truncated 15-char password with the full password from Upstash Console (`krikbuzz-live-redis` → **Connect** → copy full `rediss://default:<full-token>@divine-fish-240561.upstash.io:6379`).
-2. **Rotate exposed credentials** (prior `GROQ_API_KEY`, Atlas `krikbuzz_user` password, `JWT_SECRET`, `ADMIN_PASSWORD`) and grant least-privilege `readWrite` on dedicated `krikbuzz` DB.
-3. **Keep `main` untouched until approval:** Do not merge `development/remaining-features` or redeploy `https://krikbuzz-live-6owo.onrender.com` without explicit approval.
+1. **Rotate exposed credentials** (prior `GROQ_API_KEY`, Atlas `krikbuzz_user` password, `JWT_SECRET`, `ADMIN_PASSWORD`) and grant least-privilege `readWrite` on dedicated `krikbuzz` DB.
+2. **Optional deployment approval:** Do not merge `development/remaining-features` into `main` or redeploy `https://krikbuzz-live-6owo.onrender.com` (with `REDIS_URL`, `GROQ_FALLBACK_MODEL`, and `VAPID_*` env vars) until explicit approval is given.
+3. **Optional manual browser checks:** Airplane-mode offline PWA recovery, OS microphone Voice Ask prompt, and tab-closed background Web Push delivery on HTTPS.
