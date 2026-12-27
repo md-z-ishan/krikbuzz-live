@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const config = require('./config');
 
 const userSchema = new mongoose.Schema(
   {
@@ -80,6 +81,8 @@ const ballSchema = new mongoose.Schema(
 
 ballSchema.index({ matchId: 1, seq: 1 }, { unique: true });
 ballSchema.index({ matchId: 1, matchNumber: 1, innings: 1, over: 1 });
+// TTL index caps Atlas M0 storage (~20-30MB) while Counter.seq strictly increases forever
+ballSchema.index({ timestamp: 1 }, { expireAfterSeconds: config.ballTtlSeconds });
 
 const predictionSchema = new mongoose.Schema(
   {
@@ -103,6 +106,7 @@ predictionSchema.index(
   { matchId: 1, matchNumber: 1, userId: 1, innings: 1, over: 1 },
   { unique: true }
 );
+predictionSchema.index({ createdAt: 1 }, { expireAfterSeconds: config.predictionTtlSeconds });
 
 const chatMessageSchema = new mongoose.Schema(
   {
@@ -117,6 +121,7 @@ const chatMessageSchema = new mongoose.Schema(
 );
 
 chatMessageSchema.index({ matchId: 1, timestamp: -1 });
+chatMessageSchema.index({ timestamp: 1 }, { expireAfterSeconds: config.chatTtlSeconds });
 
 // Distributed single-writer lease so multiple instances never emit duplicate balls
 const leaseSchema = new mongoose.Schema({
