@@ -21,8 +21,83 @@ const aiMetrics = {
   successCount: 0,
   fallbackCount: 0,
   retryCount: 0,
+  actualHttpCalls: 0,
+  skippedCooldownCount: 0,
+  skippedBudgetCount: 0,
+  skippedSpacingCount: 0,
   lastError: null,
 };
+
+// Quota-aware scheduling state (prevents repeated 429 storms and reserves interactive budget)
+const modelCooldownUntil = new Map(); // model -> epoch ms
+let lastCommentaryCallAt = 0;
+let budgetDayKey = getUtcDayKey();
+let dailyCommentaryUsed = 0;
+let dailyInteractiveUsed = 0;
+
+function getUtcDayKey(now = Date.now()) {
+  return new Date(now).toISOString().slice(0, 10);
+}
+
+function rolloverDailyBudgetIfNeeded(now = Date.now()) {
+  const today = getUtcDayKey(now);
+  if (today !== budgetDayKey) {
+    budgetDayKey = today;
+    dailyCommentaryUsed = 0;
+    dailyInteractiveUsed = 0;
+  }
+}
+
+function parseGroqRetryMs(errText = '', defaultCooldownMs = config.aiCooldownMs) {
+  const text = String(errText || '');
+  const minSec = text.match(/try again in\s+(?:(\d+)h)?(?:(\d+)m)?(?:(\d+(?:\.\d+)?)s)?/i);
+  if (minSec && (minSec[1] || minSec[2] || minSec[3])) {
+    const hours = Number(minSec[1] || 0);
+    const mins = Number(minSec[2] || 0);
+    const secs = Number(minSec[3] || 0);
+    const ms = Math.round((hours * 3600 + mins * 60 + secs) * 1000);
+    if (ms > 0) {
+      return Math.min(30 * 60 * 1000, Math.max(5000, ms));
+    }
+  }
+  return defaultCooldownMs;
+}
+
+function isModelCoolingDown(modelName, now = Date.now()) {
+  const until = modelCooldownUntil.get(modelName) || 0;
+  if (until <= now) {
+    if (until > 0) modelCooldownUntil.delete(modelName);
+    return false;
+  }
+  return true;
+}
+
+function getCandidateModels(primary, fallback) {
+  const list = [primary];
+  if (fallback && fallback !== primary) list.push(fallback);
+  return list;
+}
+
+function getCommentaryBudgetLimit(modelCount) {
+  const totalBudget = config.aiDailyBudgetPerModel * modelCount;
+  return Math.max(0, totalBudget - config.aiReservedInteractive);
+}
+
+function resetAiSchedulerState() {
+  modelCooldownUntil.clear();
+  lastCommentaryCallAt = 0;
+  budgetDayKey = getUtcDayKey();
+  dailyCommentaryUsed = 0;
+  dailyInteractiveUsed = 0;
+  aiMetrics.successCount = 0;
+  aiMetrics.fallbackCount = 0;
+  aiMetrics.retryCount = 0;
+  aiMetrics.actualHttpCalls = 0;
+  aiMetrics.skippedCooldownCount = 0;
+  aiMetrics.skippedBudgetCount = 0;
+  aiMetrics.skippedSpacingCount = 0;
+  aiMetrics.lastError = null;
+}
 
 // Bounded concurrency limiter so AI spikes never stampede Groq or stall Node
 let activeAiCalls = 0;
@@ -43,12 +118,28 @@ async function withConcurrencyLimit(fn, maxConcurrency = DEFAULT_MAX_CONCURRENCY
 }
 
 function getAiStatus() {
+  const now = Date.now();
+  rolloverDailyBudgetIfNeeded(now);
+  const models = getCandidateModels(config.groqModel, config.groqFallbackModel);
+  const cooldowns = {};
+  for (const [m, until] of modelCooldownUntil.entries()) {
+    if (until > now) cooldowns[m] = Math.ceil((until - now) / 1000);
+  }
   return {
     configured: Boolean(config.groqApiKey),
     model: config.groqModel,
+    fallbackModel: config.groqFallbackModel,
     maxConcurrency: DEFAULT_MAX_CONCURRENCY,
     activeCalls: activeAiCalls,
     queuedCalls: waitQueue.length,
+    budgetDay: budgetDayKey,
+    dailyCommentaryUsed,
+    dailyCommentaryLimit: getCommentaryBudgetLimit(models.length),
+    dailyInteractiveUsed,
+    dailyTotalBudget: config.aiDailyBudgetPerModel * models.length,
+    reservedInteractive: config.aiReservedInteractive,
+    commentaryMinIntervalMs: config.aiCommentaryMinIntervalMs,
+    cooldownSecondsRemaining: cooldowns,
     ...aiMetrics,
   };
 }
@@ -87,7 +178,7 @@ function checkBadWordList(text) {
   return { blocked: false };
 }
 
-function recordAiError(task, err) {
+function recordAiError(task, err, { silent = false } = {}) {
   aiMetrics.fallbackCount += 1;
   aiMetrics.lastError = {
     task,
@@ -95,7 +186,7 @@ function recordAiError(task, err) {
     message: String(err?.message || 'unknown').slice(0, 120),
     at: new Date().toISOString(),
   };
-  if (process.env.NODE_ENV !== 'test') {
+  if (!silent && process.env.NODE_ENV !== 'test') {
     console.warn(`[ai:${task}] fallback (${aiMetrics.lastError.code}): ${aiMetrics.lastError.message}`);
   }
 }
@@ -121,6 +212,8 @@ async function callGroq(
     model = config.groqModel,
     fallbackModel = config.groqFallbackModel,
     fetchImpl = fetch,
+    cooldownMs = config.aiCooldownMs,
+    nowFn = Date.now,
   } = {}
 ) {
   if (!apiKey) {
@@ -129,15 +222,27 @@ async function callGroq(
     throw err;
   }
 
+  const candidates = getCandidateModels(model, fallbackModel);
+  const availableModels = candidates.filter((m) => !isModelCoolingDown(m, nowFn()));
+  if (availableModels.length === 0) {
+    aiMetrics.skippedCooldownCount += 1;
+    const err = new Error('All configured Groq models are in 429 cooldown');
+    err.status = 'COOLDOWN';
+    err.silent = true;
+    throw err;
+  }
+
   return withConcurrencyLimit(async () => {
+    let modelIdx = 0;
     let attempt = 0;
-    let activeModel = model;
-    let usedFallbackModel = false;
-    while (true) {
+
+    while (modelIdx < availableModels.length) {
+      const activeModel = availableModels[modelIdx];
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), timeoutMs);
 
       try {
+        aiMetrics.actualHttpCalls += 1;
         const body = {
           model: activeModel,
           messages,
@@ -160,19 +265,38 @@ async function callGroq(
 
         if (!res.ok) {
           const errText = await res.text().catch(() => '');
-          const err = new Error(`Groq HTTP ${res.status} (${activeModel}): ${errText.slice(0, 100).replace(/gsk_[A-Za-z0-9]+/g, '[redacted]')}`);
+          const safeText = errText.slice(0, 140).replace(/gsk_[A-Za-z0-9]+/g, '[redacted]');
+          const err = new Error(`Groq HTTP ${res.status} (${activeModel}): ${safeText}`);
           err.status = res.status;
 
-          // Switch to fallback model immediately when primary hits HTTP 429 (e.g. daily RPD exhausted)
-          if (
-            res.status === 429 &&
-            !usedFallbackModel &&
-            fallbackModel &&
-            fallbackModel !== activeModel
-          ) {
-            usedFallbackModel = true;
-            activeModel = fallbackModel;
-            aiMetrics.retryCount += 1;
+          if (res.status === 429) {
+            const isDailyLimit = /requests per day|rpd/i.test(errText);
+            const retryAfterHeader = Number(res.headers?.get?.('retry-after'));
+            const shortRetry =
+              !isDailyLimit &&
+              Number.isFinite(retryAfterHeader) &&
+              retryAfterHeader >= 0 &&
+              retryAfterHeader <= 2;
+
+            // Transient short RPM 429: retry once quickly without putting model into long cooldown
+            if (shortRetry && attempt < maxRetries) {
+              attempt += 1;
+              aiMetrics.retryCount += 1;
+              clearTimeout(timer);
+              await sleep(Math.max(0, retryAfterHeader * 1000));
+              continue;
+            }
+
+            // Daily RPD or sustained 429: enter cooldown so we stop hammering Groq
+            const modelWait = parseGroqRetryMs(errText, cooldownMs);
+            modelCooldownUntil.set(activeModel, nowFn() + modelWait);
+            if (process.env.NODE_ENV !== 'test') {
+              console.warn(`[ai:${task}] ${activeModel} entered cooldown for ${Math.ceil(modelWait / 1000)}s (HTTP 429)`);
+            }
+
+            // Fail over to next available model (if any) without wasted retry
+            modelIdx += 1;
+            attempt = 0;
             clearTimeout(timer);
             continue;
           }
@@ -180,11 +304,7 @@ async function callGroq(
           if (attempt < maxRetries && isRetryableStatus(res.status)) {
             attempt += 1;
             aiMetrics.retryCount += 1;
-            const retryAfterHeader = Number(res.headers?.get?.('retry-after'));
-            const delayMs =
-              Number.isFinite(retryAfterHeader) && retryAfterHeader > 0
-                ? Math.min(1500, retryAfterHeader * 1000)
-                : Math.min(1200, 250 * Math.pow(2, attempt - 1) + Math.floor(Math.random() * 120));
+            const delayMs = Math.min(1200, 250 * Math.pow(2, attempt - 1) + Math.floor(Math.random() * 120));
             clearTimeout(timer);
             await sleep(delayMs);
             continue;
@@ -200,7 +320,12 @@ async function callGroq(
           throw err;
         }
 
+        // Clear cooldown on successful response (recovery confirmed!)
+        modelCooldownUntil.delete(activeModel);
         aiMetrics.successCount += 1;
+        rolloverDailyBudgetIfNeeded(nowFn());
+        if (task === 'commentary') dailyCommentaryUsed += 1;
+        else dailyInteractiveUsed += 1;
         return content.trim();
       } catch (err) {
         if (attempt < maxRetries && err?.name === 'AbortError') {
@@ -215,6 +340,10 @@ async function callGroq(
         clearTimeout(timer);
       }
     }
+
+    const exhaustedErr = new Error('All available Groq models returned HTTP 429');
+    exhaustedErr.status = 429;
+    throw exhaustedErr;
   });
 }
 
@@ -238,10 +367,42 @@ function safeParseJsonObject(raw) {
 async function generateBallCommentary(ball, { activeListeners = 0, callOptions = {} } = {}) {
   const fallback = buildTemplateCommentary(ball);
   const apiKey = callOptions.apiKey !== undefined ? callOptions.apiKey : config.groqApiKey;
+  const nowFn = callOptions.nowFn || Date.now;
+  const now = nowFn();
 
   if (activeListeners <= 0 || !apiKey) {
     return { commentary: fallback, source: 'template' };
   }
+
+  // Quota-aware scheduling: reserve daily Groq allowance for Ask AI, moderation & innings summaries
+  rolloverDailyBudgetIfNeeded(now);
+  const models = getCandidateModels(
+    callOptions.model || config.groqModel,
+    callOptions.fallbackModel !== undefined ? callOptions.fallbackModel : config.groqFallbackModel
+  );
+  const commentaryLimit = getCommentaryBudgetLimit(models.length);
+  if (dailyCommentaryUsed >= commentaryLimit) {
+    aiMetrics.skippedBudgetCount += 1;
+    aiMetrics.fallbackCount += 1;
+    return { commentary: fallback, source: 'template' };
+  }
+
+  // Space out background commentary calls (wickets still attempt AI when budget & cooldown allow)
+  const minInterval = callOptions.minIntervalMs !== undefined
+    ? callOptions.minIntervalMs
+    : config.aiCommentaryMinIntervalMs;
+  if (!ball.wicket && minInterval > 0 && lastCommentaryCallAt > 0 && now - lastCommentaryCallAt < minInterval) {
+    aiMetrics.skippedSpacingCount += 1;
+    return { commentary: fallback, source: 'template' };
+  }
+
+  // Skip silently if all models are currently in cooldown
+  if (models.every((m) => isModelCoolingDown(m, now))) {
+    aiMetrics.skippedCooldownCount += 1;
+    return { commentary: fallback, source: 'template' };
+  }
+
+  lastCommentaryCallAt = now;
 
   const facts = {
     over: `${ball.over}.${ball.ballInOver}`,
@@ -280,7 +441,7 @@ async function generateBallCommentary(ball, { activeListeners = 0, callOptions =
     }
     return { commentary: cleaned, source: 'ai' };
   } catch (err) {
-    recordAiError('commentary', err);
+    recordAiError('commentary', err, { silent: Boolean(err?.silent) });
     return { commentary: fallback, source: 'template' };
   }
 }
@@ -327,7 +488,7 @@ async function moderateChatMessage(text, { callOptions = {} } = {}) {
     }
     return { blocked: false, source: 'ai' };
   } catch (err) {
-    recordAiError('moderation', err);
+    recordAiError('moderation', err, { silent: Boolean(err?.silent) });
     return { blocked: false, source: 'wordlist-fallback' };
   }
 }
@@ -444,7 +605,7 @@ async function classifyAskIntent(question, knownPlayers = [], { callOptions = {}
       : null;
     return { intent, playerName: verifiedPlayer, source: 'ai-intent' };
   } catch (err) {
-    recordAiError('ask_intent', err);
+    recordAiError('ask_intent', err, { silent: Boolean(err?.silent) });
     return keywordClassifyIntent(safeQuestion, knownPlayers);
   }
 }
@@ -527,7 +688,7 @@ async function generateInningsSummary(inningsStats, inningsNumber, { callOptions
     }
     return fallback;
   } catch (err) {
-    recordAiError('innings_summary', err);
+    recordAiError('innings_summary', err, { silent: Boolean(err?.silent) });
     return fallback;
   }
 }
@@ -536,8 +697,10 @@ module.exports = {
   normalizeText,
   sanitizeUntrustedInput,
   checkBadWordList,
+  parseGroqRetryMs,
   callGroq,
   getAiStatus,
+  resetAiSchedulerState,
   generateBallCommentary,
   moderateChatMessage,
   classifyAskIntent,

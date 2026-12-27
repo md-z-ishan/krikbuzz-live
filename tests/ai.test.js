@@ -1,5 +1,6 @@
 /**
  * Deterministic mocked AI tests covering success, retries on 429/5xx,
+ * per-model 429 cooldown & recovery, commentary spacing, quota reservation,
  * empty/reasoning-only responses, malformed JSON, prompt injection, and fallbacks.
  */
 const test = require('node:test');
@@ -15,6 +16,16 @@ function mockRes(status, jsonBody, headers = {}) {
     text: async () => JSON.stringify(jsonBody),
   };
 }
+
+test.beforeEach(() => {
+  ai.resetAiSchedulerState();
+});
+
+test('ai: parseGroqRetryMs extracts durations from Groq 429 messages', () => {
+  assert.equal(ai.parseGroqRetryMs('Please try again in 14m24s.', 300000), (14 * 60 + 24) * 1000);
+  assert.equal(ai.parseGroqRetryMs('Please try again in 32s.', 300000), 32000);
+  assert.equal(ai.parseGroqRetryMs('no hint here', 120000), 120000);
+});
 
 test('ai: commentary returns AI text when Groq succeeds and template when 0 listeners', async () => {
   const ball = {
@@ -42,7 +53,102 @@ test('ai: commentary returns AI text when Groq succeeds and template when 0 list
   assert.match(ok.commentary, /Rohit/);
 });
 
-test('ai: retries once on HTTP 429 and succeeds on second attempt', async () => {
+test('ai: fails over on HTTP 429, enters per-model cooldown, stops repeated calls, and recovers', async () => {
+  let fakeNow = 1_700_000_000_000;
+  let httpCalls = 0;
+
+  // First call: primary & fallback both return RPD 429 -> 2 HTTP calls total, both enter cooldown
+  const r1 = await ai.classifyAskIntent('Who is the top scorer?', ['Rohit Sharma'], {
+    callOptions: {
+      apiKey: 'fake-key',
+      model: 'model-a',
+      fallbackModel: 'model-b',
+      cooldownMs: 60_000,
+      nowFn: () => fakeNow,
+      fetchImpl: async () => {
+        httpCalls += 1;
+        return mockRes(429, { error: { message: 'requests per day (RPD) limit reached. Please try again in 60s.' } });
+      },
+    },
+  });
+  assert.equal(r1.source, 'keyword');
+  assert.equal(httpCalls, 2);
+
+  // Next 5 calls during cooldown: ZERO HTTP calls made!
+  for (let i = 0; i < 5; i += 1) {
+    const r = await ai.classifyAskIntent('Who is the top scorer?', ['Rohit Sharma'], {
+      callOptions: {
+        apiKey: 'fake-key',
+        model: 'model-a',
+        fallbackModel: 'model-b',
+        nowFn: () => fakeNow + 10_000,
+        fetchImpl: async () => {
+          httpCalls += 1;
+          return mockRes(500, {});
+        },
+      },
+    });
+    assert.equal(r.source, 'keyword');
+  }
+  assert.equal(httpCalls, 2, 'Cooldown must prevent repeated HTTP calls');
+  assert.ok(ai.getAiStatus().skippedCooldownCount >= 5);
+
+  // After cooldown expires: automatically probes again and recovers!
+  fakeNow += 61_000;
+  const recovered = await ai.classifyAskIntent('Who is the top scorer?', ['Rohit Sharma'], {
+    callOptions: {
+      apiKey: 'fake-key',
+      model: 'model-a',
+      fallbackModel: 'model-b',
+      nowFn: () => fakeNow,
+      fetchImpl: async () => {
+        httpCalls += 1;
+        return mockRes(200, {
+          choices: [{ message: { content: JSON.stringify({ intent: 'top_scorer', playerName: null }) } }],
+        });
+      },
+    },
+  });
+  assert.equal(httpCalls, 3);
+  assert.equal(recovered.source, 'ai-intent');
+  assert.equal(recovered.intent, 'top_scorer');
+});
+
+test('ai: commentary spacing skips rapid non-wicket balls to preserve daily quota', async () => {
+  let fakeNow = 1_700_000_000_000;
+  let httpCalls = 0;
+  const fetchImpl = async () => {
+    httpCalls += 1;
+    return mockRes(200, { choices: [{ message: { content: 'Crisp shot!' } }] });
+  };
+
+  const baseBall = {
+    over: 0, ballInOver: 1, battingTeam: 'MUM', bowlingTeam: 'CHE',
+    batter: 'Rohit', bowler: 'Chahar', runsBat: 1, runsExtra: 0, extraType: 'none', totalRuns: 1, wicket: false,
+  };
+
+  // Ball 1 (0s): calls Groq
+  await ai.generateBallCommentary(baseBall, {
+    activeListeners: 2,
+    callOptions: { apiKey: 'fake-key', minIntervalMs: 30_000, nowFn: () => fakeNow, fetchImpl },
+  });
+  // Ball 2 (+2.5s): non-wicket skipped
+  const r2 = await ai.generateBallCommentary({ ...baseBall, ballInOver: 2 }, {
+    activeListeners: 2,
+    callOptions: { apiKey: 'fake-key', minIntervalMs: 30_000, nowFn: () => fakeNow + 2500, fetchImpl },
+  });
+  // Ball 3 (+5s): WICKET still allowed through!
+  await ai.generateBallCommentary({ ...baseBall, ballInOver: 3, wicket: true, wicketType: 'bowled' }, {
+    activeListeners: 2,
+    callOptions: { apiKey: 'fake-key', minIntervalMs: 30_000, nowFn: () => fakeNow + 5000, fetchImpl },
+  });
+
+  assert.equal(r2.source, 'template');
+  assert.equal(httpCalls, 2);
+  assert.equal(ai.getAiStatus().skippedSpacingCount, 1);
+});
+
+test('ai: retries once on short transient RPM 429 and succeeds on second attempt', async () => {
   let calls = 0;
   const result = await ai.classifyAskIntent('Who is the top scorer?', ['Rohit Sharma'], {
     callOptions: {
@@ -110,7 +216,7 @@ test('ai: rejects hallucinated player names and prompt injection attempts', asyn
       }),
     },
   });
-  assert.equal(hallucinated.playerName, null); // filtered out because not in knownPlayers
+  assert.equal(hallucinated.playerName, null);
 });
 
 test('ai: moderation blocks via LLM and fails open to wordlist on network error', async () => {
