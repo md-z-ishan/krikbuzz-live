@@ -131,6 +131,44 @@ body {
   display: flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
+}
+
+@media (max-width: 480px) {
+  .header-inner {
+    padding: 8px 10px;
+    gap: 6px;
+  }
+  .brand-mark {
+    width: 30px;
+    height: 30px;
+    font-size: 0.95rem;
+  }
+  .brand-name {
+    font-size: 0.9rem;
+  }
+  .brand-sub {
+    display: none;
+  }
+  .header-actions {
+    gap: 5px;
+  }
+  .conn-badge {
+    font-size: 0.68rem;
+    padding: 4px 7px;
+    gap: 4px;
+  }
+  #auth-btn {
+    font-size: 0.72rem;
+    padding: 5px 8px;
+    max-width: 108px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  #notify-btn {
+    padding: 4px 7px;
+    font-size: 0.78rem;
+  }
 }
 
 .conn-badge {

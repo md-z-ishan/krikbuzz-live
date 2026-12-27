@@ -1,5 +1,5 @@
-const STATIC_CACHE = 'krikbuzz-static-v2';
-const DATA_CACHE = 'krikbuzz-data-v2';
+const STATIC_CACHE = 'krikbuzz-static-v3';
+const DATA_CACHE = 'krikbuzz-data-v3';
 const STATIC_ASSETS = ['/', '/index.html', '/styles.css', '/app.js', '/manifest.json', '/icon.svg'];
 
 self.addEventListener('install', (event) => {

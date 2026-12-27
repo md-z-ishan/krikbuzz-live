@@ -296,7 +296,10 @@
 
     loading.classList.add('hidden');
 
-    const sorted = Array.from(state.balls.values()).sort((a, b) => b.seq - a.seq);
+    const activeMatchNumber = state.match ? state.match.matchNumber : null;
+    const sorted = Array.from(state.balls.values())
+      .filter((b) => activeMatchNumber == null || b.matchNumber == null || b.matchNumber === activeMatchNumber)
+      .sort((a, b) => b.seq - a.seq);
     const filtered = sorted.filter((b) => {
       if (state.filter === 'wickets') return Boolean(b.wicket);
       if (state.filter === 'boundaries') return b.runsBat === 4 || b.runsBat === 6;
@@ -415,7 +418,20 @@
     list.scrollTop = list.scrollHeight;
   }
 
+  let scorecardTimer = null;
+  let scorecardInFlight = false;
+
+  function scheduleScorecardFetch(delayMs = 200) {
+    if (scorecardTimer) return;
+    scorecardTimer = setTimeout(() => {
+      scorecardTimer = null;
+      if (!scorecardInFlight) fetchScorecard();
+    }, delayMs);
+  }
+
   async function fetchScorecard() {
+    if (scorecardInFlight) return;
+    scorecardInFlight = true;
     try {
       const res = await fetch(`/api/matches/${MATCH_ID}/scorecard`);
       if (!res.ok) return;
@@ -423,8 +439,11 @@
       state.match = data.match;
       state.scorecard = data.scorecard;
       renderScoreboard();
+      renderBallFeed();
     } catch {
       // keep existing state during transient hiccup
+    } finally {
+      scorecardInFlight = false;
     }
   }
 
@@ -514,17 +533,29 @@
         state.balls.set(msg.seq, msg);
         if (msg.seq > state.lastSeq) state.lastSeq = msg.seq;
         $('seq-val').textContent = String(state.lastSeq);
-        if (!msg.replay) {
-          flashLastEvent(msg.eventLabel || '•');
-          if (msg.wicket && wicketAlertsEnabled && 'Notification' in window && Notification.permission === 'granted') {
-            new Notification('WICKET! — Krikbuzz Live', {
-              body: `${msg.dismissedBatter || msg.batter} is ${msg.wicketType || 'out'} (b ${msg.bowler})`,
-              icon: '/icon.svg',
-            });
-          }
+        // Keep replay catch-up fast & zero-storm: batch DOM + scorecard until replay_complete!
+        if (msg.replay) {
+          return;
+        }
+        if (msg.liveScore) {
+          $('score-main').textContent = `${msg.liveScore.runs}/${msg.liveScore.wickets}`;
+          $('score-overs').textContent = `(${msg.liveScore.overs})`;
+          $('crr-val').textContent = msg.liveScore.runRate;
+          const freeHitEl = $('free-hit-badge');
+          if (freeHitEl) freeHitEl.classList.toggle('hidden', !msg.liveScore.freeHit);
+        }
+        flashLastEvent(msg.eventLabel || '•');
+        if (msg.wicket && wicketAlertsEnabled && 'Notification' in window && Notification.permission === 'granted') {
+          new Notification('WICKET! — Krikbuzz Live', {
+            body: `${msg.dismissedBatter || msg.batter} is ${msg.wicketType || 'out'} (b ${msg.bowler})`,
+            icon: '/icon.svg',
+          });
         }
         renderBallFeed();
-        fetchScorecard();
+        scheduleScorecardFetch(250);
+      } else if (msg.type === 'replay_complete') {
+        renderBallFeed();
+        scheduleScorecardFetch(50);
       } else if (msg.type === 'commentary') {
         const existing = state.balls.get(msg.seq);
         if (existing) {
@@ -551,7 +582,14 @@
           renderSummary(state.match.inningsSummary);
         }
       } else if (msg.type === 'innings_change' || msg.type === 'match_reset') {
-        fetchScorecard();
+        if (msg.type === 'match_reset' && msg.matchNumber != null) {
+          for (const [k, v] of state.balls.entries()) {
+            if (v.matchNumber != null && v.matchNumber < msg.matchNumber) {
+              state.balls.delete(k);
+            }
+          }
+        }
+        scheduleScorecardFetch(100);
         fetchLeaderboard();
         fetchMyPredictions();
       }
