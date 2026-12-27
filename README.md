@@ -56,18 +56,18 @@ Built for the **🏆 AccioJob India AI Open — Round 2 (Full Stack Developer)**
 <table>
   <tr>
     <td align="center" width="68%">
-      <img src="docs/screenshots/desktop-live-scorecard.png" alt="Krikbuzz Live Desktop Live Scoreboard and Full Scorecard" width="100%" />
+      <img src="docs/screenshots/desktop-live-scorecard.jpg" alt="Krikbuzz Live Desktop Live Scoreboard and Full Scorecard" width="100%" />
       <br /><sub><b>Desktop Live Match Centre & Full Scorecard</b> — dark stadium-green theme, real-time WS indicator, crease & bowler stats, and 6-tab navigation</sub>
     </td>
     <td align="center" width="32%">
-      <img src="docs/screenshots/mobile-live-view.png" alt="Krikbuzz Live Mobile Responsive View" width="100%" />
+      <img src="docs/screenshots/mobile-live-view.jpg" alt="Krikbuzz Live Mobile Responsive View" width="100%" />
       <br /><sub><b>Mobile View (390×844, Live Production)</b> — Chase equation, target/RRR pills, AI Innings Summary & zero overflow</sub>
     </td>
   </tr>
 </table>
 
 <p align="center">
-  <img src="docs/screenshots/desktop-offline-pwa.png" alt="Krikbuzz Live Offline PWA and Reconnect Replay" width="88%" />
+  <img src="docs/screenshots/desktop-offline-pwa.jpg" alt="Krikbuzz Live Offline PWA and Reconnect Replay" width="88%" />
   <br /><sub><b>Offline PWA & Automatic Reconnect Replay</b> — cached app shell and Full Scorecard continue rendering offline while queuing reconnect replay from the exact last received <code>seq</code></sub>
 </p>
 
