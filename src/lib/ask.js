@@ -83,8 +83,10 @@ async function answerMatchQuestion(matchId, question) {
       if (!top) {
         return { answer: 'No batting data is recorded yet.', intent, source };
       }
+      const foursWord = top.fours === 1 ? 'four' : 'fours';
+      const sixesWord = top.sixes === 1 ? 'six' : 'sixes';
       return {
-        answer: `${top.name} is the top scorer so far with ${top.runs} runs off ${top.balls} balls (${top.fours} fours, ${top.sixes} sixes, SR ${top.strikeRate}).`,
+        answer: `${top.name} is the top scorer so far with ${top.runs} runs off ${top.balls} balls (${top.fours} ${foursWord}, ${top.sixes} ${sixesWord}, SR ${top.strikeRate}).`,
         intent,
         source,
       };

@@ -1,0 +1,17 @@
+{
+  "name": "Krikbuzz Live",
+  "short_name": "Krikbuzz",
+  "description": "Real-time AI cricket match centre with offline scorecard caching.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#08140e",
+  "theme_color": "#00d47e",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

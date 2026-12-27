@@ -444,6 +444,12 @@
         $('seq-val').textContent = String(state.lastSeq);
         if (!msg.replay) {
           flashLastEvent(msg.eventLabel || '•');
+          if (msg.wicket && wicketAlertsEnabled && 'Notification' in window && Notification.permission === 'granted') {
+            new Notification('WICKET! — Krikbuzz Live', {
+              body: `${msg.dismissedBatter || msg.batter} is ${msg.wicketType || 'out'} (b ${msg.bowler})`,
+              icon: '/icon.svg',
+            });
+          }
         }
         renderBallFeed();
         fetchScorecard();
@@ -780,6 +786,45 @@
         recognition = null;
       };
       recognition.start();
+    });
+  }
+
+  // Wicket Notifications (Bonus)
+  let wicketAlertsEnabled = localStorage.getItem('krikbuzz_notify') === '1';
+  const notifyBtn = $('notify-btn');
+  function syncNotifyBtn() {
+    if (!notifyBtn) return;
+    notifyBtn.textContent = wicketAlertsEnabled ? '🔔 On' : '🔕';
+    notifyBtn.setAttribute('aria-pressed', String(wicketAlertsEnabled));
+  }
+  if (notifyBtn) {
+    syncNotifyBtn();
+    notifyBtn.addEventListener('click', async () => {
+      if (!('Notification' in window)) {
+        alert('Browser notifications are not supported on this device.');
+        return;
+      }
+      if (wicketAlertsEnabled) {
+        wicketAlertsEnabled = false;
+        localStorage.setItem('krikbuzz_notify', '0');
+        syncNotifyBtn();
+        return;
+      }
+      const perm = Notification.permission === 'granted'
+        ? 'granted'
+        : await Notification.requestPermission();
+      if (perm === 'granted') {
+        wicketAlertsEnabled = true;
+        localStorage.setItem('krikbuzz_notify', '1');
+      }
+      syncNotifyBtn();
+    });
+  }
+
+  // Offline PWA Service Worker (Bonus)
+  if ('serviceWorker' in navigator) {
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('/sw.js').catch(() => {});
     });
   }
 

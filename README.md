@@ -107,6 +107,8 @@ Fans open the same live T20 match (`demo`), receive every delivery over WebSocke
 | **M7 Mobile-first UI & a11y** | ✅ Complete | Dark turf theme, loading/empty/error/reconnecting states, keyboard tabs, `aria-live` scoreboard |
 | **G2 AI innings summary** | ✅ Complete | 3 grounded highlights saved on innings completion and broadcast over WS |
 | **Bonus: Voice Ask** | ✅ Complete | Browser Web Speech API mic input in Ask tab |
+| **Bonus: Offline PWA** | ✅ Complete | `manifest.json` + `sw.js` caches app shell, latest scorecard, and balls for offline reads |
+| **Bonus: Wicket alerts** | ✅ Complete | Browser Notification API toggle in header triggers instant alert on live wickets |
 | **G1 Redis pub/sub** | ⏭️ Skipped | Deliberately skipped for single-instance Render deploy; documented in `ARCHITECTURE.md` |
 
 ---
