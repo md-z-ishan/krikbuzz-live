@@ -25,7 +25,7 @@ function normalizeText(text) {
     .replace(/4/g, 'a')
     .replace(/@/g, 'a')
     .replace(/\$/g, 's')
-    .replace(/(.)\1{2,}/g, '$1$1') // collapse stretched chars like fuuuuck -> fuuck
+    .replace(/(.)\1{2,}/g, '$1') // collapse stretched chars like fuuuuck -> fuck
     .replace(/[^a-z0-9\s]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
