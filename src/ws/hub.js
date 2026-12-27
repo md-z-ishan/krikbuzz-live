@@ -253,6 +253,7 @@ function serializeBall(ball) {
     wicket: ball.wicket,
     wicketType: ball.wicketType,
     dismissedBatter: ball.dismissedBatter,
+    freeHit: Boolean(ball.freeHit),
     eventLabel: ball.eventLabel,
     commentary: ball.commentary || '',
     commentarySource: ball.commentarySource || 'pending',

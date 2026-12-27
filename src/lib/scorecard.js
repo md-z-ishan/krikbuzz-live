@@ -169,18 +169,24 @@ function computeScorecard(balls, options = {}) {
 
   let requiredRunRate = null;
   let equation = null;
+  let matchResult = null;
   if (activeInningsNum === 2 && target !== null) {
     const runsNeeded = Math.max(0, target - inn2.runs);
     const ballsLeft = Math.max(0, totalOvers * 6 - inn2.legalBalls);
     if (runsNeeded === 0) {
-      equation = `${inn2.battingTeam || 'Chasing team'} won by ${10 - inn2.wickets} wickets`;
+      const wktsLeft = Math.max(0, 10 - inn2.wickets);
+      equation = `${inn2.battingTeam || 'Chasing team'} won by ${wktsLeft} wicket${wktsLeft === 1 ? '' : 's'}`;
+      matchResult = { winner: inn2.battingTeam, margin: `${wktsLeft} wicket${wktsLeft === 1 ? '' : 's'}`, tied: false };
       requiredRunRate = '0.00';
     } else if (ballsLeft === 0 || inn2.wickets >= 10) {
       const margin = target - 1 - inn2.runs;
-      equation =
-        margin > 0
-          ? `${inn1.battingTeam || 'Defending team'} won by ${margin} runs`
-          : 'Match tied!';
+      if (margin > 0) {
+        equation = `${inn1.battingTeam || 'Defending team'} won by ${margin} run${margin === 1 ? '' : 's'}`;
+        matchResult = { winner: inn1.battingTeam, margin: `${margin} run${margin === 1 ? '' : 's'}`, tied: false };
+      } else {
+        equation = 'Match tied!';
+        matchResult = { winner: null, margin: null, tied: true };
+      }
       requiredRunRate = null;
     } else {
       requiredRunRate = ((runsNeeded * 6) / ballsLeft).toFixed(2);
@@ -200,6 +206,7 @@ function computeScorecard(balls, options = {}) {
 
   return {
     innings: activeInningsNum,
+    oversPerInnings: totalOvers,
     battingTeam: active.battingTeam,
     bowlingTeam: active.bowlingTeam,
     runs: active.runs,
@@ -210,6 +217,8 @@ function computeScorecard(balls, options = {}) {
     target,
     requiredRunRate,
     equation,
+    matchResult,
+    freeHitActive: Boolean(lastBall && (lastBall.extraType === 'noball' || (lastBall.freeHit && !lastBall.legal))),
     currentOver: active.currentOver,
     currentOverBalls: active.currentOverBalls,
     lastBall: lastBall
@@ -221,6 +230,7 @@ function computeScorecard(balls, options = {}) {
           nonStriker: lastBall.nonStriker,
           bowler: lastBall.bowler,
           eventLabel: lastBall.eventLabel,
+          freeHit: Boolean(lastBall.freeHit),
           commentary: lastBall.commentary,
         }
       : null,

@@ -69,6 +69,7 @@ const ballSchema = new mongoose.Schema(
     wicket: { type: Boolean, default: false },
     wicketType: { type: String, default: null },
     dismissedBatter: { type: String, default: null },
+    freeHit: { type: Boolean, default: false },
     eventLabel: { type: String, default: '0' }, // "0", "1", "4", "6", "W", "Wd", "Nb"
     commentary: { type: String, default: '' },
     commentarySource: { type: String, default: 'pending' }, // 'ai' | 'template' | 'pending'
