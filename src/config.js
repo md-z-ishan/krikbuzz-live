@@ -7,7 +7,7 @@ const config = {
   adminEmail: (process.env.ADMIN_EMAIL || 'admin@krikbuzz.live').toLowerCase().trim(),
   adminPassword: process.env.ADMIN_PASSWORD || '',
   groqApiKey: process.env.GROQ_API_KEY || '',
-  groqModel: process.env.GROQ_MODEL || 'llama-3.1-8b-instant',
+  groqModel: process.env.GROQ_MODEL || 'qwen/qwen3.8-27b',
   ballIntervalMs: Math.max(1000, Number(process.env.BALL_INTERVAL_MS) || 2500),
   demoMatchId: 'demo',
 };

@@ -12,7 +12,7 @@ Fans open the same live T20 match (`demo`), receive every delivery over WebSocke
 - **API & Realtime:** Express + `ws` (native WebSockets)
 - **Database:** MongoDB Atlas via Mongoose
 - **Auth:** JWT Bearer tokens + `bcryptjs` password hashing (roles: `fan`, `admin`)
-- **AI (LLM):** Groq Chat Completions API (`GROQ_MODEL` env var, default `llama-3.1-8b-instant`)
+- **AI (LLM):** Groq Chat Completions API (`GROQ_MODEL` env var, default `qwen/qwen3.8-27b`)
 - **Frontend:** Plain mobile-first HTML/CSS/JS served directly by Express (no build step)
 - **Tests:** Native `node:test` unit & contract tests + 50-client WebSocket fan-out/replay harness
 
@@ -36,7 +36,7 @@ Fans open the same live T20 match (`demo`), receive every delivery over WebSocke
    - `JWT_SECRET` — long random string for signing JWTs
    - `ADMIN_EMAIL` / `ADMIN_PASSWORD` — seeded admin account credentials
    - `GROQ_API_KEY` — Groq API key (optional locally; gracefully falls back to templates/keyword routing if absent)
-   - `GROQ_MODEL` — e.g. `llama-3.1-8b-instant`
+   - `GROQ_MODEL` — e.g. `qwen/qwen3.8-27b`
    - `BALL_INTERVAL_MS` — simulator interval in ms (default `2500`, always `<= 3000`)
 
 3. **Run the server**
@@ -63,7 +63,7 @@ Fans open the same live T20 match (`demo`), receive every delivery over WebSocke
 | `ADMIN_EMAIL` | Yes | Email for server-seeded admin account |
 | `ADMIN_PASSWORD` | Yes | Password for server-seeded admin account |
 | `GROQ_API_KEY` | Yes (for AI) | Groq API key; template/keyword fallback if omitted |
-| `GROQ_MODEL` | No | Model name (default `llama-3.1-8b-instant`) |
+| `GROQ_MODEL` | No | Model name (default `qwen/qwen3.8-27b`) |
 | `BALL_INTERVAL_MS` | No | Demo ball interval in ms (default `2500`) |
 
 ---
@@ -130,4 +130,4 @@ BASE_URL=http://localhost:3000 npm run test:ws
 
 - **Tools used:** Antigravity (AI coding assistant) for scaffolding, refactoring, test authoring, and documentation drafting.
 - **Verification:** All generated backend/frontend logic was syntax-checked and unit-tested (`npm test`: 6/6 passing, including catching a normalization bug where stretched profanity like `fuuuuck` collapsed to `fuuck` instead of `fuck`).
-- **Runtime AI usage:** Groq API (`llama-3.1-8b-instant`) powers one-line ball commentary (skipped when 0 fans connected), second-stage chat moderation, intent-only classification for "Ask the match", and 3-bullet innings summaries. Every AI call has a deterministic fallback and strict timeout so the live cricket feed is never blocked.
+- **Runtime AI usage:** Groq API (`qwen/qwen3.8-27b`) powers one-line ball commentary (skipped when 0 fans connected), second-stage chat moderation, intent-only classification for "Ask the match", and 3-bullet innings summaries. Every AI call has a deterministic fallback and strict timeout so the live cricket feed is never blocked.
