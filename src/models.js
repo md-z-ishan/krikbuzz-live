@@ -118,12 +118,36 @@ const chatMessageSchema = new mongoose.Schema(
 
 chatMessageSchema.index({ matchId: 1, timestamp: -1 });
 
+// Distributed single-writer lease so multiple instances never emit duplicate balls
+const leaseSchema = new mongoose.Schema({
+  _id: { type: String, required: true },
+  ownerId: { type: String, required: true },
+  expiresAt: { type: Date, required: true, index: true },
+  updatedAt: { type: Date, default: Date.now },
+});
+
+// Genuine Web Push (VAPID) subscriptions for background wicket notifications
+const pushSubscriptionSchema = new mongoose.Schema(
+  {
+    matchId: { type: String, required: true, index: true },
+    endpoint: { type: String, required: true, unique: true },
+    keys: {
+      p256dh: { type: String, required: true },
+      auth: { type: String, required: true },
+    },
+    lastNotifiedSeq: { type: Number, default: 0 },
+  },
+  { timestamps: true }
+);
+
 const User = mongoose.model('User', userSchema);
 const Match = mongoose.model('Match', matchSchema);
 const Counter = mongoose.model('Counter', counterSchema);
 const Ball = mongoose.model('Ball', ballSchema);
 const Prediction = mongoose.model('Prediction', predictionSchema);
 const ChatMessage = mongoose.model('ChatMessage', chatMessageSchema);
+const Lease = mongoose.model('Lease', leaseSchema);
+const PushSubscription = mongoose.model('PushSubscription', pushSubscriptionSchema);
 
 async function nextSeq(matchId) {
   const doc = await Counter.findByIdAndUpdate(
@@ -141,5 +165,7 @@ module.exports = {
   Ball,
   Prediction,
   ChatMessage,
+  Lease,
+  PushSubscription,
   nextSeq,
 };

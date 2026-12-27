@@ -3,14 +3,33 @@ const { ChatMessage } = require('../models');
 const { requireAuth } = require('../middleware/auth');
 const { moderateChatMessage } = require('../lib/ai');
 
+const MATCH_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
 const RATE_LIMIT_MAX = 5;
 const RATE_LIMIT_WINDOW_MS = 10_000;
+const PRUNE_INTERVAL_MS = 60_000;
 
-function createChatRouter(wsHub) {
+function createChatRouter(wsHub, { redisBus = null } = {}) {
   const router = express.Router();
+  router.param('id', (_req, res, next, id) => {
+    if (!MATCH_ID_RE.test(id)) {
+      return res.status(400).json({ error: 'Invalid match id.' });
+    }
+    return next();
+  });
   const userTimestamps = new Map(); // userId -> number[]
 
-  function checkRateLimit(userId) {
+  // Periodically prune idle users from in-memory fallback map to prevent memory growth
+  const pruneTimer = setInterval(() => {
+    const now = Date.now();
+    for (const [uid, list] of userTimestamps.entries()) {
+      const fresh = list.filter((ts) => now - ts < RATE_LIMIT_WINDOW_MS);
+      if (fresh.length === 0) userTimestamps.delete(uid);
+      else userTimestamps.set(uid, fresh);
+    }
+  }, PRUNE_INTERVAL_MS);
+  if (typeof pruneTimer.unref === 'function') pruneTimer.unref();
+
+  function checkLocalRateLimit(userId) {
     const now = Date.now();
     const list = (userTimestamps.get(userId) || []).filter(
       (ts) => now - ts < RATE_LIMIT_WINDOW_MS
@@ -19,11 +38,23 @@ function createChatRouter(wsHub) {
       const oldest = list[0];
       const retryAfterMs = Math.max(100, RATE_LIMIT_WINDOW_MS - (now - oldest));
       userTimestamps.set(userId, list);
-      return { allowed: false, retryAfterSec: Math.ceil(retryAfterMs / 1000) };
+      return { allowed: false, retryAfterSec: Math.ceil(retryAfterMs / 1000), source: 'memory' };
     }
     list.push(now);
     userTimestamps.set(userId, list);
-    return { allowed: true };
+    return { allowed: true, retryAfterSec: 0, source: 'memory' };
+  }
+
+  async function checkRateLimit(matchId, userId) {
+    if (redisBus && redisBus.enabled) {
+      const distributed = await redisBus.checkRateLimit(
+        `chat:${matchId}:${userId}`,
+        RATE_LIMIT_MAX,
+        RATE_LIMIT_WINDOW_MS
+      );
+      if (distributed) return distributed;
+    }
+    return checkLocalRateLimit(userId);
   }
 
   // GET /api/matches/:id/chat
@@ -64,12 +95,13 @@ function createChatRouter(wsHub) {
         return res.status(400).json({ error: 'Message must be 300 characters or fewer.' });
       }
 
-      // Rate limit: 5 messages per 10 seconds per user
-      const rl = checkRateLimit(String(req.user._id));
+      // Rate limit: 5 messages per 10 seconds per user (distributed via Redis when enabled)
+      const rl = await checkRateLimit(matchId, String(req.user._id));
       if (!rl.allowed) {
         res.set('Retry-After', String(rl.retryAfterSec));
         return res.status(429).json({
           error: `Rate limit exceeded. Max 5 messages every 10 seconds. Try again in ${rl.retryAfterSec}s.`,
+          limiter: rl.source,
         });
       }
 

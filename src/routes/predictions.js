@@ -4,11 +4,13 @@ const { requireAuth } = require('../middleware/auth');
 const { isValidBucket, scorePrediction } = require('../lib/scoring');
 
 /**
- * Score all un-scored predictions for a completed over and broadcast live leaderboard update.
+ * Idempotently score all un-scored predictions for a completed over and broadcast
+ * live leaderboard updates. Uses atomic findOneAndUpdate({ _id, scored: false }) so
+ * concurrent callers across instances can never double-award points.
  */
 async function scoreCompletedOver(matchId, matchNumber, innings, over, wsHub) {
   const overBalls = await Ball.find({ matchId, matchNumber, innings, over }).lean();
-  if (overBalls.length === 0) return;
+  if (overBalls.length === 0) return { scoredCount: 0, actualRuns: 0 };
 
   const actualRuns = overBalls.reduce(
     (sum, b) => sum + Number(b.totalRuns != null ? b.totalRuns : (b.runsBat || 0) + (b.runsExtra || 0)),
@@ -21,20 +23,31 @@ async function scoreCompletedOver(matchId, matchNumber, innings, over, wsHub) {
     innings,
     over,
     scored: false,
-  });
+  }).lean();
 
-  if (pending.length === 0) return;
+  if (pending.length === 0) return { scoredCount: 0, actualRuns };
 
+  let newlyScored = 0;
   for (const pred of pending) {
     const { actualBucket, points } = scorePrediction(pred.bucket, actualRuns);
-    pred.actualRuns = actualRuns;
-    pred.actualBucket = actualBucket;
-    pred.points = points;
-    pred.scored = true;
-    await pred.save();
+    const updated = await Prediction.findOneAndUpdate(
+      { _id: pred._id, scored: false },
+      {
+        $set: {
+          actualRuns,
+          actualBucket,
+          points,
+          scored: true,
+        },
+      },
+      { new: true }
+    );
+    if (updated) {
+      newlyScored += 1;
+    }
   }
 
-  if (wsHub) {
+  if (newlyScored > 0 && wsHub) {
     const leaderboard = await buildLeaderboard(matchId, matchNumber);
     wsHub.broadcast(matchId, {
       type: 'leaderboard',
@@ -45,6 +58,8 @@ async function scoreCompletedOver(matchId, matchNumber, innings, over, wsHub) {
       leaderboard,
     });
   }
+
+  return { scoredCount: newlyScored, actualRuns };
 }
 
 async function buildLeaderboard(matchId, matchNumber = null) {
