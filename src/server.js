@@ -6,11 +6,16 @@ const mongoose = require('mongoose');
 const bcrypt = require('bcryptjs');
 
 const config = require('./config');
-const { User } = require('./models');
+const { User, Match, Ball } = require('./models');
 const { createWsHub } = require('./ws/hub');
-const { createSimulator, buildTemplateCommentary } = require('./sim/simulator');
+const { createSimulator } = require('./sim/simulator');
+const { generateBallCommentary, generateInningsSummary } = require('./lib/ai');
+const { computeScorecard } = require('./lib/scorecard');
 const authRouter = require('./routes/auth');
 const { createMatchesRouter } = require('./routes/matches');
+const { createPredictionsRouter, scoreCompletedOver } = require('./routes/predictions');
+const { createChatRouter } = require('./routes/chat');
+const askRouter = require('./routes/ask');
 
 async function seedAdmin() {
   if (!config.adminEmail || !config.adminPassword) {
@@ -59,23 +64,53 @@ async function start() {
 
   const simulator = createSimulator({
     wsHub,
+    // M6a: Generate one line of AI commentary AFTER the ball has already been broadcast
     onBallSaved: async (ball) => {
-      const commentary = buildTemplateCommentary(ball);
-      ball.commentary = commentary;
-      ball.commentarySource = 'template';
-      await ball.save();
+      const activeListeners = wsHub.getConnectionCount(ball.matchId);
+      const { commentary, source } = await generateBallCommentary(ball, { activeListeners });
+      await Ball.updateOne(
+        { _id: ball._id },
+        { $set: { commentary, commentarySource: source } }
+      );
       wsHub.broadcast(ball.matchId, {
         type: 'commentary',
         matchId: ball.matchId,
         seq: ball.seq,
         commentary,
-        source: 'template',
+        source,
+      });
+    },
+    // M4: Score predictions automatically when an over ends
+    onOverComplete: async (matchId, matchNumber, innings, over) => {
+      await scoreCompletedOver(matchId, matchNumber, innings, over, wsHub);
+    },
+    // G2: AI innings summary with 3 grounded highlights when an innings ends
+    onInningsComplete: async (matchId, matchNumber, innings) => {
+      const balls = await Ball.find({ matchId, matchNumber }).sort({ seq: 1 }).lean();
+      const sc = computeScorecard(balls);
+      const innStats = sc.inningsStats[innings];
+      if (!innStats) return;
+
+      const summary = await generateInningsSummary(innStats, innings);
+      await Match.updateOne(
+        { matchId, matchNumber },
+        { $set: { [`inningsSummary.${innings}`]: summary } }
+      );
+      wsHub.broadcast(matchId, {
+        type: 'innings_summary',
+        matchId,
+        matchNumber,
+        innings,
+        summary,
       });
     },
   });
 
   app.use('/api/auth', authRouter);
   app.use('/api/matches', createMatchesRouter(simulator));
+  app.use('/api/matches', createPredictionsRouter(wsHub));
+  app.use('/api/matches', createChatRouter(wsHub));
+  app.use('/api/matches', askRouter);
 
   // Static mobile-first client (no build step)
   app.use(express.static(path.join(__dirname, '..', 'public')));
@@ -88,7 +123,9 @@ async function start() {
   });
 
   server.listen(config.port, '0.0.0.0', () => {
-    console.log(`[server] Krikbuzz Live listening on port ${config.port}`);
+    console.log(
+      `[server] Krikbuzz Live listening on port ${config.port} (Groq model: ${config.groqModel}, key: ${config.groqApiKey ? 'configured' : 'missing -> template/keyword fallback'})`
+    );
   });
 
   simulator.start().catch((err) => {

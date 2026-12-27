@@ -88,6 +88,9 @@ function createMatchesRouter(simulator) {
         totalOvers: match.totalOvers,
         target: match.target,
       });
+      const innBalls = balls.filter((b) => b.innings === scorecard.innings);
+      const maxStartedOver = innBalls.reduce((mx, b) => Math.max(mx, b.over), -1);
+      const nextPredictableOver = Math.min(match.totalOvers - 1, maxStartedOver + 1);
       return res.json({
         match: {
           id: match.matchId,
@@ -101,6 +104,7 @@ function createMatchesRouter(simulator) {
           matchNumber: match.matchNumber,
           status: match.status,
           lastSeq: match.lastSeq,
+          nextPredictableOver,
           inningsSummary: match.inningsSummary || {},
         },
         scorecard,
