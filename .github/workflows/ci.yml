@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, development/**]
   pull_request:
     branches: [main]
 
@@ -16,5 +16,5 @@ jobs:
           node-version: "22"
           cache: npm
       - run: npm ci
-      - run: node --check src/server.js public/app.js
+      - run: node --check src/server.js src/config.js src/models.js src/lib/redis.js src/lib/ai.js src/lib/ask.js src/lib/scorecard.js src/lib/scoring.js src/sim/simulator.js src/sim/lease.js src/ws/hub.js src/routes/auth.js src/routes/matches.js src/routes/predictions.js src/routes/chat.js src/routes/ask.js src/routes/push.js public/app.js public/sw.js
       - run: npm test

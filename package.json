@@ -6,12 +6,14 @@
   "scripts": {
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
-    "test": "node --test tests/scorecard.test.js",
+    "test": "node --test tests/scorecard.test.js tests/ai.test.js tests/redis-fallback.test.js",
     "test:contract": "node --test tests/contract.test.js",
+    "test:security": "node --test tests/security.test.js",
+    "test:multi": "node --test tests/multi-instance.test.js",
     "test:ws": "node tests/ws-load.test.js"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=20.19.0"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",
@@ -19,7 +21,9 @@
     "dotenv": "^16.4.7",
     "express": "^4.21.2",
     "jsonwebtoken": "^9.0.2",
-    "mongoose": "^8.9.5",
+    "mongoose": "^9.13.7",
+    "redis": "^6.4.0",
+    "web-push": "^4.0.0",
     "ws": "^8.18.0"
   }
 }

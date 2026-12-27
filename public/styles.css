@@ -501,6 +501,72 @@ body {
   top: 57px;
   z-index: 30;
 }
+.tab-bar-6 {
+  grid-template-columns: repeat(6, 1fr);
+  gap: 4px;
+}
+.hero-chips {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.free-hit-chip {
+  font-size: 0.68rem;
+  font-weight: 800;
+  padding: 4px 8px;
+  border-radius: 999px;
+  background: var(--gold);
+  color: #1c1500;
+  letter-spacing: 0.04em;
+}
+.full-scorecard {
+  display: grid;
+  gap: 14px;
+}
+.innings-block {
+  background: var(--card-soft);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 12px;
+}
+.innings-title-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 6px;
+}
+.sc-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8rem;
+  margin-bottom: 10px;
+}
+.sc-table th,
+.sc-table td {
+  text-align: left;
+  padding: 6px 5px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+}
+.sc-table th {
+  font-size: 0.68rem;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.sc-table td.num,
+.sc-table th.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.sc-extras {
+  font-size: 0.78rem;
+  color: var(--muted);
+  margin: 4px 0 10px;
+}
 
 .tab-btn {
   appearance: none;

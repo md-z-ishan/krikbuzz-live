@@ -4,8 +4,17 @@ const { computeScorecard } = require('../lib/scorecard');
 const { requireAuth, requireRole } = require('../middleware/auth');
 const { serializeBall } = require('../ws/hub');
 
+const MATCH_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
+
 function createMatchesRouter(simulator) {
   const router = express.Router();
+
+  router.param('id', (_req, res, next, id) => {
+    if (!MATCH_ID_RE.test(id)) {
+      return res.status(400).json({ error: 'Invalid match id.' });
+    }
+    return next();
+  });
 
   // GET /api/matches
   router.get('/', async (_req, res) => {

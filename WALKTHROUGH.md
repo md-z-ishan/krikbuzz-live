@@ -1,54 +1,44 @@
 # Krikbuzz Live — Hinglish Walkthrough & Interview Prep Guide
 
-Ye guide tumhe 20-minute AI walkthrough interview ke liye ready karegi — har file simple Hinglish me samjhai gayi hai, aur neeche exact interview questions + sharp answers hain!
+Ye guide tumhe 20-minute AccioMatrix AI walkthrough interview ke liye ready karegi — har file simple Hinglish me samjhai gayi hai, aur neeche exact interview questions + crisp answers hain!
 
 ---
 
-## Folder & File Guide (Simple Hinglish)
+## Core Files (Simple Hinglish)
 
-- **`src/config.js`**: Saare `.env` variables (`MONGODB_URI`, `JWT_SECRET`, `GROQ_API_KEY`, `GROQ_MODEL`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `BALL_INTERVAL_MS`) ek jagah load aur validate karta hai.
-- **`src/models.js`**: MongoDB ke 6 schemas define karta hai:
-  - `User` (`role`: `'fan'` ya `'admin'`)
-  - `Match` (`matchNumber` har naye T20 loop par +1 hota hai taaki purane/naye match ke stats aur predictions mix na hon)
-  - `Counter` (atomic `$inc` se monotonic `seq` generate karta hai — server restart ya loop ke baad bhi `seq` kabhi reset nahi hota!)
-  - `Ball` (unique index `{ matchId, seq }`)
-  - `Prediction` (unique index `{ matchId, matchNumber, userId, innings, over }` — ek fan ek over me do prediction nahi daal sakta!)
-  - `ChatMessage` (realtime fan chat history)
-- **`src/middleware/auth.js`**: JWT token sign karta hai aur `requireAuth` + `requireRole('admin')` middleware se protected routes aur admin-only simulate endpoint ko server side par lock karta hai.
-- **`src/lib/scorecard.js`**: Pure JavaScript function (no DB, no network). Balls ki sorted list leta hai aur exact `runs`, `wickets`, `overs` (sirf legal balls count karta hai, wide/no-ball ignore!), `runRate`, batters, bowlers, aur current over chips nikalta hai. Unit test karna super easy hai.
-- **`src/lib/scoring.js`**: Pure prediction scoring engine. Buckets: `0-5`, `6-10`, `11+`. Exact match = **10 pts**, adjacent bucket = **3 pts**, warna **0 pts**.
-- **`src/lib/ai.js`**: Groq API wrapper + safety guardrails:
-  - `generateBallCommentary`: sirf us ek ball ke facts bhejta hai. Agar 0 WS listeners connected hain ya Groq down/429 hai, turant template commentary return karta hai.
-  - `moderateChatMessage`: pehle normalized English + Hindi/Hinglish word list check karta hai (leetspeak aur stretched letters jaise `fuuuuck` ko pakadta hai), phir Groq LLM safety classifier.
-  - `classifyAskIntent`: LLM se sirf JSON intent (`top_scorer`, `score`, `unsupported` etc.) leta hai — **numbers kabhi nahi**.
-  - `generateInningsSummary`: innings khatam hone par 3 grounded highlights banata hai.
-- **`src/lib/ask.js`**: Grounded Q&A engine. Step 1: intent nikalo (LLM ya keyword fallback). Step 2: MongoDB se actual balls laao, `computeScorecard()` se exact stats compute karo, aur code khud sentence banaye. Zero hallucination!
-- **`src/ws/hub.js`**: Native `ws` server mounted at `/ws?matchId=<id>&since=<seq>`. Match rooms maintain karta hai, 25s ping/pong heartbeat chalata hai, aur reconnect clients ke liye **buffer → DB replay → deduplicated flush** pattern implement karta hai.
-- **`src/sim/simulator.js`**: Always-live `demo` T20 simulator (every 2.5s). Runs, wickets, wides, no-balls, strike rotation, named players, 2 innings, aur infinite loop (`matchNumber + 1`). Ball ko **pehle** broadcast karta hai, phir async AI commentary / prediction scoring / innings summary fire karta hai.
-- **`src/routes/`**:
-  - `auth.js`: `/signup` (role hamesha `fan`), `/login`, `/me`
-  - `matches.js`: `/matches`, `/matches/:id/balls?since=`, `/scorecard`, `/simulate` (admin only `403`)
-  - `predictions.js`: `/predictions` (lock check via `Ball.exists`, unique index `409`), `/predictions/me`, `/leaderboard`
-  - `chat.js`: sliding-window rate limit (5 msg / 10 sec → `429`), hybrid moderation (`422`), WS broadcast
-  - `ask.js`: `/ask` aur `/summary`
-- **`public/`**: Mobile-first dark stadium-green UI (`index.html`, `styles.css`, `app.js`). No build step. Tabs with keyboard arrows, `aria-live` scoreboard, auto-reconnect WS tracking `lastSeq`, Voice Ask via Web Speech API.
-- **`tests/`**: `scorecard.test.js` (unit tests), `contract.test.js` (API contract), `ws-load.test.js` (50-client WS fan-out + reconnect replay).
+- **`src/config.js`**: Saare env variables (`MONGODB_URI`, `REDIS_URL`, `JWT_SECRET`, `GROQ_API_KEY`, `GROQ_MODEL`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `VAPID_*`, `CORS_ORIGIN`) load karta hai. Production me strong `JWT_SECRET` enforce hota hai.
+- **`src/models.js`**: 8 MongoDB schemas: `User`, `Match`, `Counter` (atomic monotonic `seq`), `Ball` (including `freeHit`), `Prediction` (compound unique index), `ChatMessage`, `Lease` (multi-instance single-writer simulator ownership), aur `PushSubscription` (background Web Push).
+- **`src/middleware/auth.js`**: JWT Bearer token sign & verify karta hai aur `requireRole('admin')` server-side enforce karta hai.
+- **`src/lib/scorecard.js`**: Pure JS function — sorted balls leta hai aur exact `runs`, `wickets`, `overs` (legal balls only), `runRate`, `requiredRunRate`, `matchResult` (winner/tie), `freeHitActive`, batters aur bowlers nikalta hai.
+- **`src/lib/scoring.js`**: Pure prediction scoring (`0-5`, `6-10`, `11+`): exact = **10 pts**, adjacent = **3 pts**, miss = **0 pts**.
+- **`src/lib/ai.js`**: Hardened Groq client (`qwen/qwen3.8-27b`) with:
+  - Bounded concurrency limiter (`AI_MAX_CONCURRENCY = 3`)
+  - Exponential backoff retry on `HTTP 429`/`5xx`/timeout
+  - Prompt-injection `<user_input>` delimiter defense
+  - Deterministic template/keyword fallback + safe error logging (no secrets!)
+- **`src/lib/ask.js`**: Grounded Q&A — LLM sirf intent & player name pick karta hai (verified against DB players!), JS code exact stats compute karke sentence banata hai.
+- **`src/lib/redis.js`**: Separate `pubClient` & `subClient` Redis Pub/Sub connections (`origin`-tagged envelopes to prevent feedback loops) + atomic Lua sliding-window chat rate limiter. Single-instance mode smoothly works when `REDIS_URL` is unset.
+- **`src/sim/lease.js`**: MongoDB distributed lease — jab multiple Node instances run karte hain, sirf **ek** instance `demo` match ki ball generate karta hai. Crash hone pe TTL expire hota hai aur standby instance DB se `hydrateState()` karke aage badhta hai.
+- **`src/ws/hub.js`**: Native `ws` server with `matchId`/`since` validation (`1008`), 25s ping/pong heartbeat, buffer-then-DB-replay-then-flush reconnect, 1 MB slow-client backpressure guard, aur Redis Pub/Sub integration.
+- **`src/sim/simulator.js`**: Always-live `demo` T20 simulator (20 overs, 2.5s interval) with pure `applyDelivery()` helper — extras, strike rotation, end-of-over swap, **free-hit protection on no-balls**, chase win/tie, looping `matchNumber`, and non-blocking async hooks.
+- **`src/routes/push.js`**: Optional genuine Web Push (VAPID) API with atomic `lastNotifiedSeq` duplicate prevention and automatic cleanup of expired `404`/`410` subscriptions.
+- **`public/`**: Dark stadium-green mobile-first PWA — live scoreboard, **Full Scorecard tab (both innings)**, commentary filters, predictions, leaderboard, chat, Ask AI + Voice Ask, offline service worker (`sw.js`, caches public scorecard/balls only, never auth tokens), and wicket notifications.
 
 ---
 
-## Likely Interview Questions & Crisp Answers
+## Top Interview Questions & Crisp Answers
 
-### Q1. "How does a reconnecting fan get missed balls without gaps or duplicates?"
-> Jab client reconnect karta hai with `since=N`, hum socket ko room me add karke `ws.replaying = true` set karte hain aur `ws.buffer = []` start karte hain. DB query chal rahi hoti hai us beech agar koi live ball aati hai, wo seedha send hone ki jagah `ws.buffer` me queue ho jaati hai. Phir DB se `seq > N` balls ascending order me bhej kar `ws.sentSeq` update karte hain, aur uske baad buffer sort karke sirf wahi balls flush karte hain jinka `seq > ws.sentSeq`. Isse zero gap aur zero duplicate milta hai.
+### 1. "How does a reconnecting fan get missed balls without gaps or duplicates?"
+> Jab client `?since=N` se reconnect karta hai, hum socket ko room me add karke `replaying = true` aur `buffer = []` set karte hain. DB query chal rahi hoti hai us beech agar koi live ball aati hai (local ya Redis se), wo seedha bhejne ki jagah `buffer` me queue hoti hai. DB se `seq > N` ascending order me bhej kar `sentSeq` update karte hain, phir `buffer` sort karke sirf `seq > sentSeq` wali balls flush karte hain. Zero gap, zero duplicate.
 
-### Q2. "How do you stop the AI from inventing or hallucinating cricket stats?"
-> Humne AI ko math ya answer likhne ka kaam diya hi nahi hai! `/ask` me Groq LLM sirf user ke question ka **intent** classify karke JSON return karta hai (`top_scorer`, `score`, `run_rate`, `unsupported`, etc.). Uske baad hamara deterministic JS code MongoDB se real ball docs laata hai, `computeScorecard()` chalata hai, aur khud sentence banata hai. Weather, toss, ya "who will win" jaise questions `unsupported` mark hoke politely refuse ho jaate hain.
+### 2. "How do you stop the AI from inventing or hallucinating cricket stats?"
+> AI ko math karne ya answer likhne ka permission nahi hai. `/ask` me Groq LLM sirf `{ intent, playerName }` JSON return karta hai; `playerName` ko hum DB ke actual players list se verify karte hain. Exact numbers aur sentence hamara deterministic JS code MongoDB balls se calculate karke banata hai. Weather, toss, future winners, ya prompt injection `unsupported` mark hoke refuse ho jaate hain.
 
-### Q3. "Why doesn't slow AI commentary block the live ball feed?"
-> Simulator me `ball` save hone ke turant baad WebSocket pe `{"type":"ball","seq":...}` broadcast ho jaata hai. AI commentary background me `Promise` ke through bina `await` kiye chalti hai; result aane pe `{"type":"commentary","seq":...}` alag event ke roop me bhej diya jaata hai aur UI usi `seq` wale item ko patch kar deta hai. Agar koi viewer connected na ho ya Groq rate-limit/timeout de, toh template fallback use hota hai.
+### 3. "How did you scale WebSockets across 2 instances with Redis (G1) without duplicate balls?"
+> Do cheezein ki: (1) Separate Redis publisher & subscriber connections — har published event pe `origin: instanceId` lagate hain taaki publisher apna hi message wapas broadcast na kare (no feedback loop). (2) MongoDB **single-writer lease** (`src/sim/lease.js`) — multiple instances me se sirf ek instance ball simulate karta hai. MongoDB lease choose kiya instead of Redis-only lock taaki brief Redis blip pe bhi split-brain duplicate balls na banein.
 
-### Q4. "How do you prevent duplicate predictions or betting after an over starts?"
-> Do layers hain: (1) Server `Ball.exists({ matchId, matchNumber, innings, over })` check karta hai — agar us over ki 1 bhi ball (wide/no-ball bhi) gir chuki hai, HTTP `409` deke lock kar deta hai. (2) MongoDB me compound unique index hai `(matchId, matchNumber, userId, innings, over)` — race condition me bhi double prediction insert nahi ho sakti.
+### 4. "How do you prevent duplicate predictions or double-scoring points?"
+> Three layers: (1) `Ball.exists({ matchId, matchNumber, innings, over })` se over start hote hi lock (`409`). (2) Mongo compound unique index `(matchId, matchNumber, userId, innings, over)` concurrent requests me sirf 1 insert allow karta hai. (3) `scoreCompletedOver()` atomic `findOneAndUpdate({ _id, scored: false })` use karta hai so repeated/concurrent scoring calls kabhi double points award nahi kar sakte.
 
-### Q5. "What breaks first at 100,000 concurrent fans, and how would you fix it?"
-> Sabse pehle **single Node.js WebSocket server** choke karega — 100k sockets ka RAM, event-loop `ws.send()` loop, aur outbound bandwidth 1s SLA tod denge. Fix: stateless WS edge pods horizontally scale karo (10–20 pods × 5k–10k sockets) aur unhe **Redis Pub/Sub** (ya Kafka/NATS) se connect karo taaki ek ball publish ho aur sab pods parallel fan-out karein. Second bottleneck reconnect storms pe MongoDB reads hoga — use Redis ring buffer cache for recent 500 balls. Third bottleneck in-memory chat rate-limit `Map` hoga — Redis atomic sliding window pe shift karenge.
+### 5. "What breaks first at 100,000 concurrent fans?"
+> Sabse pehle single Node.js event loop ka WS socket RAM/bandwidth choke karega. Fix: stateless WS edge pods horizontally scale karo (10–20 pods × 5k–10k sockets) behind L7 LB + Redis Pub/Sub (or NATS/Kafka). Second bottleneck reconnect storms pe MongoDB reads hoga → Redis ring buffer caching latest 500 balls. Third bottleneck in-memory rate limits → Redis Lua sliding window (already implemented!).

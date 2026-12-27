@@ -109,7 +109,81 @@ function buildTemplateCommentary(ball) {
   return `${ball.batter} works ${ball.bowler} into the gap for ${ball.runsBat} run${ball.runsBat > 1 ? 's' : ''}.`;
 }
 
-function createSimulator({ wsHub, onBallSaved, onOverComplete, onInningsComplete }) {
+/**
+ * Pure delivery transition helper (used by simulator and deterministic unit tests).
+ * Handles free-hit protection, extras, odd-run strike swap, end-of-over swap,
+ * wicket replacement, and innings completion detection.
+ */
+function applyDelivery(prevState, rawOutcome) {
+  const next = { ...prevState };
+  const outcome = { ...rawOutcome };
+  const isFreeHit = Boolean(prevState.freeHit);
+
+  // On a free hit, only a run out can dismiss the batter
+  if (isFreeHit && outcome.wicket && outcome.wicketType !== 'run out') {
+    outcome.wicket = false;
+    outcome.wicketType = null;
+    outcome.runsBat = 0;
+    outcome.eventLabel = '0';
+  }
+
+  const over = Math.floor(prevState.legalBalls / 6);
+  const legalBallInOver = outcome.legal
+    ? (prevState.legalBalls % 6) + 1
+    : Math.max(1, prevState.legalBalls % 6);
+  const totalRuns = Number(outcome.runsBat || 0) + Number(outcome.runsExtra || 0);
+
+  next.runs = prevState.runs + totalRuns;
+  if (outcome.legal) {
+    next.legalBalls = prevState.legalBalls + 1;
+  }
+
+  if (outcome.wicket) {
+    next.wickets = prevState.wickets + 1;
+    if (prevState.nextBatterIdx < prevState.battingOrder.length) {
+      next.strikerIdx = prevState.nextBatterIdx;
+      next.nextBatterIdx = prevState.nextBatterIdx + 1;
+    }
+  } else if (Number(outcome.runsBat || 0) % 2 === 1) {
+    const tmp = next.strikerIdx;
+    next.strikerIdx = next.nonStrikerIdx;
+    next.nonStrikerIdx = tmp;
+  }
+
+  const overJustEnded = outcome.legal && next.legalBalls % 6 === 0;
+  if (overJustEnded) {
+    const tmp = next.strikerIdx;
+    next.strikerIdx = next.nonStrikerIdx;
+    next.nonStrikerIdx = tmp;
+  }
+
+  // Free hit triggers on no-ball, stays active across wides/no-balls, clears after a legal ball
+  if (outcome.extraType === 'noball') {
+    next.freeHit = true;
+  } else if (outcome.legal) {
+    next.freeHit = false;
+  } else {
+    next.freeHit = isFreeHit;
+  }
+
+  const inningsFinished =
+    next.legalBalls >= next.totalOvers * 6 ||
+    next.wickets >= 10 ||
+    (next.innings === 2 && next.target !== null && next.runs >= next.target);
+
+  return {
+    nextState: next,
+    appliedOutcome: outcome,
+    over,
+    ballInOver: legalBallInOver,
+    totalRuns,
+    isFreeHit,
+    overJustEnded,
+    inningsFinished,
+  };
+}
+
+function createSimulator({ wsHub, onBallSaved, onOverComplete, onInningsComplete, leaseManager = null }) {
   const matchId = config.demoMatchId;
   let timer = null;
   let isTicking = false;
@@ -130,6 +204,7 @@ function createSimulator({ wsHub, onBallSaved, onOverComplete, onInningsComplete
       legalBalls: 0,
       wickets: 0,
       runs: 0,
+      freeHit: false,
       totalOvers: 20,
     };
   }
@@ -204,27 +279,44 @@ function createSimulator({ wsHub, onBallSaved, onOverComplete, onInningsComplete
       legalBalls: innStats.legalBalls,
       wickets: innStats.wickets,
       runs: innStats.runs,
+      freeHit: Boolean(last.extraType === 'noball' || (last.freeHit && !last.legal)),
       totalOvers: match.totalOvers,
     };
   }
 
-  async function step() {
+  async function step({ bypassLease = false } = {}) {
     if (isTicking) return null;
+    if (leaseManager && !bypassLease) {
+      const owns = await leaseManager.ensureLease();
+      if (!owns) return null;
+      // Re-hydrate from MongoDB when taking over ownership after another instance died
+      if (leaseManager.didJustAcquire()) {
+        await hydrateState();
+      }
+    }
     isTicking = true;
     try {
       if (!state) await hydrateState();
 
       // Determine current over & ball slot before delivering
-      const over = Math.floor(state.legalBalls / 6);
-      const bowler = state.bowlers[over % state.bowlers.length];
+      const rawOver = Math.floor(state.legalBalls / 6);
+      const bowler = state.bowlers[rawOver % state.bowlers.length];
       const batter = state.battingOrder[state.strikerIdx] || state.battingOrder[0];
       const nonStriker = state.battingOrder[state.nonStrikerIdx] || state.battingOrder[1];
 
-      const outcome = pickDeliveryOutcome();
-      const legalBallInOver = outcome.legal
-        ? (state.legalBalls % 6) + 1
-        : (state.legalBalls % 6);
-      const totalRuns = outcome.runsBat + outcome.runsExtra;
+      const rawOutcome = pickDeliveryOutcome();
+      const transition = applyDelivery(state, rawOutcome);
+      const {
+        nextState,
+        appliedOutcome: outcome,
+        over,
+        ballInOver,
+        totalRuns,
+        isFreeHit,
+        overJustEnded,
+        inningsFinished,
+      } = transition;
+
       const seq = await nextSeq(matchId);
 
       const ballDoc = {
@@ -233,7 +325,7 @@ function createSimulator({ wsHub, onBallSaved, onOverComplete, onInningsComplete
         seq,
         innings: state.innings,
         over,
-        ballInOver: Math.max(1, legalBallInOver),
+        ballInOver,
         legal: outcome.legal,
         battingTeam: state.battingTeam,
         bowlingTeam: state.bowlingTeam,
@@ -247,6 +339,7 @@ function createSimulator({ wsHub, onBallSaved, onOverComplete, onInningsComplete
         wicket: outcome.wicket,
         wicketType: outcome.wicket ? outcome.wicketType : null,
         dismissedBatter: outcome.wicket ? batter : null,
+        freeHit: isFreeHit,
         eventLabel: outcome.eventLabel,
         commentary: '',
         commentarySource: 'pending',
@@ -269,35 +362,15 @@ function createSimulator({ wsHub, onBallSaved, onOverComplete, onInningsComplete
         }
       );
 
-      // Update in-memory simulator state
-      state.runs += totalRuns;
-      if (outcome.legal) state.legalBalls += 1;
-
-      if (outcome.wicket) {
-        state.wickets += 1;
-        if (state.nextBatterIdx < state.battingOrder.length) {
-          state.strikerIdx = state.nextBatterIdx;
-          state.nextBatterIdx += 1;
-        }
-      } else if (outcome.runsBat % 2 === 1) {
-        const tmp = state.strikerIdx;
-        state.strikerIdx = state.nonStrikerIdx;
-        state.nonStrikerIdx = tmp;
-      }
-
-      const overJustEnded = outcome.legal && state.legalBalls % 6 === 0;
-      if (overJustEnded) {
-        // Rotate strike at end of over
-        const tmp = state.strikerIdx;
-        state.strikerIdx = state.nonStrikerIdx;
-        state.nonStrikerIdx = tmp;
-      }
+      // Commit pure transition state
+      state = nextState;
 
       // Immediately broadcast ball BEFORE any AI call so live feed never blocks (<1s)
       const serialized = wsHub.serializeBall(saved);
       wsHub.broadcast(matchId, {
         type: 'ball',
         ...serialized,
+        serverSentAt: Date.now(),
         liveScore: {
           innings: state.innings,
           runs: state.runs,
@@ -305,6 +378,7 @@ function createSimulator({ wsHub, onBallSaved, onOverComplete, onInningsComplete
           overs: `${Math.floor(state.legalBalls / 6)}.${state.legalBalls % 6}`,
           runRate: state.legalBalls > 0 ? ((state.runs * 6) / state.legalBalls).toFixed(2) : '0.00',
           target: state.target,
+          freeHit: state.freeHit,
         },
       });
 
@@ -321,12 +395,6 @@ function createSimulator({ wsHub, onBallSaved, onOverComplete, onInningsComplete
           console.error('[sim] onOverComplete error:', err.message);
         });
       }
-
-      // Check innings / match end transitions
-      const inningsFinished =
-        state.legalBalls >= state.totalOvers * 6 ||
-        state.wickets >= 10 ||
-        (state.innings === 2 && state.target !== null && state.runs >= state.target);
 
       if (inningsFinished) {
         const finishedInnings = state.innings;
@@ -392,7 +460,7 @@ function createSimulator({ wsHub, onBallSaved, onOverComplete, onInningsComplete
   async function start() {
     await hydrateState();
     if (timer) return;
-    // Emit one initial ball if the match has never bowled yet
+    // Emit one initial ball only if match is empty AND this instance holds the simulator lease
     if (state.legalBalls === 0 && state.innings === 1 && state.runs === 0) {
       await step();
     }
@@ -412,7 +480,7 @@ function createSimulator({ wsHub, onBallSaved, onOverComplete, onInningsComplete
     return state ? { ...state } : null;
   }
 
-  return { start, stop, step, ensureDemoMatch, getState };
+  return { start, stop, step, hydrateState, ensureDemoMatch, getState };
 }
 
-module.exports = { createSimulator, buildTemplateCommentary };
+module.exports = { createSimulator, buildTemplateCommentary, applyDelivery, TEAMS };

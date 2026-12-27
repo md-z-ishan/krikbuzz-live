@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const config = require('./config');
 
 const userSchema = new mongoose.Schema(
   {
@@ -69,6 +70,7 @@ const ballSchema = new mongoose.Schema(
     wicket: { type: Boolean, default: false },
     wicketType: { type: String, default: null },
     dismissedBatter: { type: String, default: null },
+    freeHit: { type: Boolean, default: false },
     eventLabel: { type: String, default: '0' }, // "0", "1", "4", "6", "W", "Wd", "Nb"
     commentary: { type: String, default: '' },
     commentarySource: { type: String, default: 'pending' }, // 'ai' | 'template' | 'pending'
@@ -79,6 +81,8 @@ const ballSchema = new mongoose.Schema(
 
 ballSchema.index({ matchId: 1, seq: 1 }, { unique: true });
 ballSchema.index({ matchId: 1, matchNumber: 1, innings: 1, over: 1 });
+// TTL index caps Atlas M0 storage (~20-30MB) while Counter.seq strictly increases forever
+ballSchema.index({ timestamp: 1 }, { expireAfterSeconds: config.ballTtlSeconds });
 
 const predictionSchema = new mongoose.Schema(
   {
@@ -102,6 +106,7 @@ predictionSchema.index(
   { matchId: 1, matchNumber: 1, userId: 1, innings: 1, over: 1 },
   { unique: true }
 );
+predictionSchema.index({ createdAt: 1 }, { expireAfterSeconds: config.predictionTtlSeconds });
 
 const chatMessageSchema = new mongoose.Schema(
   {
@@ -116,6 +121,29 @@ const chatMessageSchema = new mongoose.Schema(
 );
 
 chatMessageSchema.index({ matchId: 1, timestamp: -1 });
+chatMessageSchema.index({ timestamp: 1 }, { expireAfterSeconds: config.chatTtlSeconds });
+
+// Distributed single-writer lease so multiple instances never emit duplicate balls
+const leaseSchema = new mongoose.Schema({
+  _id: { type: String, required: true },
+  ownerId: { type: String, required: true },
+  expiresAt: { type: Date, required: true, index: true },
+  updatedAt: { type: Date, default: Date.now },
+});
+
+// Genuine Web Push (VAPID) subscriptions for background wicket notifications
+const pushSubscriptionSchema = new mongoose.Schema(
+  {
+    matchId: { type: String, required: true, index: true },
+    endpoint: { type: String, required: true, unique: true },
+    keys: {
+      p256dh: { type: String, required: true },
+      auth: { type: String, required: true },
+    },
+    lastNotifiedSeq: { type: Number, default: 0 },
+  },
+  { timestamps: true }
+);
 
 const User = mongoose.model('User', userSchema);
 const Match = mongoose.model('Match', matchSchema);
@@ -123,12 +151,14 @@ const Counter = mongoose.model('Counter', counterSchema);
 const Ball = mongoose.model('Ball', ballSchema);
 const Prediction = mongoose.model('Prediction', predictionSchema);
 const ChatMessage = mongoose.model('ChatMessage', chatMessageSchema);
+const Lease = mongoose.model('Lease', leaseSchema);
+const PushSubscription = mongoose.model('PushSubscription', pushSubscriptionSchema);
 
 async function nextSeq(matchId) {
   const doc = await Counter.findByIdAndUpdate(
     `ball_seq:${matchId}`,
     { $inc: { seq: 1 } },
-    { new: true, upsert: true }
+    { returnDocument: 'after', upsert: true }
   );
   return doc.seq;
 }
@@ -140,5 +170,7 @@ module.exports = {
   Ball,
   Prediction,
   ChatMessage,
+  Lease,
+  PushSubscription,
   nextSeq,
 };
